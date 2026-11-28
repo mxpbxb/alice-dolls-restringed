@@ -1646,6 +1646,8 @@ struct CutTree {
     last_scan: i64,
     /// The block being cut is the trunk's bottom one: a sapling goes in where it stood.
     last: bool,
+    /// The logs cut on the layer being felled, and whether the ground under each takes a sapling.
+    layer: Vec<([i32; 3], bool)>,
 }
 
 /// The sapling a log grows from (a mangrove's propagule, a crimson or warped stem's fungus): oak
@@ -1743,14 +1745,18 @@ impl Goal for CutTree {
         true
     }
     fn can_continue(&mut self, m: &mut Mob, _: &mut Cx) -> bool {
+        // Across, within reach; up and down, the whole trunk, since she may be left standing in the
+        // leaves while it is cut away beneath her.
         let near = (m.position.x.floor() as i32 - self.target[0]).abs()
-            + (m.position.y.floor() as i32 - self.target[1]).abs()
             + (m.position.z.floor() as i32 - self.target[2]).abs()
-            <= CUT_RANGE;
+            <= CUT_RANGE
+            && (m.position.y.floor() as i32 - self.target[1]).abs() <= 64;
         (in_mode(m, PATROL) || in_mode(m, FOLLOW) || in_mode(m, RIDE)) && self.log.is_some() && near
     }
     fn start(&mut self, _: &mut Mob, _: &mut Cx) {
         self.counter = 0;
+        self.last = false;
+        self.layer.clear();
     }
     fn stop(&mut self, m: &mut Mob, cx: &mut Cx) {
         self.log = None;
@@ -1764,12 +1770,15 @@ impl Goal for CutTree {
         let w = cx.w;
         if self.counter == 0 {
             // Another log of this layer within reach first (branches, a wide trunk), else the trunk,
-            // a layer lower each time.
+            // a layer lower each time. The trunk's own block is left out of the search: found as a
+            // "branch", it was cut without the trunk moving down a layer, so she gave up on the tree
+            // after each layer and came back only while leaves still grew beside what was left, and
+            // the bare lower trunk was left standing.
             let [tx, ty, tz] = self.target;
             let mut branch = None;
             'search: for dx in -CUT_RANGE..=CUT_RANGE {
                 for dz in -CUT_RANGE..=CUT_RANGE {
-                    if dx.abs() + dz.abs() <= CUT_RANGE && name_at(w, [tx + dx, ty, tz + dz]) == log {
+                    if (dx, dz) != (0, 0) && dx.abs() + dz.abs() <= CUT_RANGE && name_at(w, [tx + dx, ty, tz + dz]) == log {
                         branch = Some([tx + dx, ty, tz + dz]);
                         break 'search;
                     }
@@ -1798,17 +1807,27 @@ impl Goal for CutTree {
             cx.events.push(MobEvent::BreakBlock { pos: self.cut, drop: true, by: None, breaker: Some(m.id) });
             worked(m.id);
             self.counter = 0;
+            let sapling = sapling_for(&log);
+            if self.layer.first().is_some_and(|(at, _)| at[1] != self.cut[1]) {
+                self.layer.clear();
+            }
+            let ground = name_at(w, add(self.cut, [0, -1, 0]));
+            self.layer.push((self.cut, sapling.is_some_and(|s| plants_on(s, &ground))));
             if std::mem::take(&mut self.last) {
-                // A sapling of the same wood, if she carries one, where the tree stood.
-                let ground = name_at(w, add(self.cut, [0, -1, 0]));
-                if let Some(sapling) = sapling_for(&log)
-                    && !is_air(&ground)
-                    && !is_log(&ground)
-                    && take_one(m.id, sapling)
-                {
-                    cx.events.push(MobEvent::SetBlockName { mob: Some(m.id), pos: self.cut, name: sapling, effect: false, flags: 3 });
-                    cx.events.push(MobEvent::Sound("block.grass.place", at, 1.0, 0.8));
+                // Saplings of the same wood, from what she has picked up, where the trunk stood:
+                // four on a 2×2 trunk's square when she has four, else one on the trunk's spot.
+                if let Some(sapling) = sapling {
+                    let spots = replant_spots(self.cut, &self.layer);
+                    let n = if spots.len() == 4 && count_of(m.id, sapling) >= 4 { 4 } else { 1 };
+                    for &spot in spots.iter().take(n) {
+                        if !take_one(m.id, sapling) {
+                            break;
+                        }
+                        cx.events.push(MobEvent::SetBlockName { mob: Some(m.id), pos: spot, name: sapling, effect: false, flags: 3 });
+                        cx.events.push(MobEvent::Sound("block.grass.place", spot.map(|c| f64::from(c) + 0.5), 1.0, 0.8));
+                    }
                 }
+                self.layer.clear();
                 self.log = None;
             }
             return;
