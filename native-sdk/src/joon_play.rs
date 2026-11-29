@@ -389,7 +389,6 @@ impl Mod {
             }
             done += 1;
         }
-        let at = host.entity(doll).and_then(|e| e.position(host)).unwrap_or(me.position);
         if done > 0 {
             goals::put_inventory(doll, stock.clone());
             data.items = stock;
@@ -402,13 +401,11 @@ impl Mod {
             {
                 v.traded += done;
             }
-            crate::doll_sound(host, doll, "minecraft:entity.wandering_trader.yes", at, 0.8, 1.2);
             if done > 1 {
                 bar(host, player, format!("Traded {done} times"));
             }
         } else if let Some(why) = why {
             bar(host, player, why);
-            crate::doll_sound(host, doll, "minecraft:entity.wandering_trader.no", at, 0.8, 1.2);
         }
     }
 
