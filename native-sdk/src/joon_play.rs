@@ -351,7 +351,7 @@ impl Mod {
     }
 
     /// `player` takes trade `t` from Joon `doll`: once, or with `many` as many times as they can pay
-    /// and she can pay out (a free gift only once a click).
+    /// and she can pay out (a free gift until she runs out).
     fn joon_trade(&self, host: &mut dyn ServerHost, player: u128, doll: u32, data: &mut DollData, t: &Trade, many: bool) {
         if goals::chest_open() == Some(doll) {
             bar(host, player, format!("{} : one moment, my inventory is open", goals::JOON));
@@ -360,7 +360,7 @@ impl Mod {
         let Some(me) = host.server_players().into_iter().find(|p| p.uuid == player) else { return };
         let costs: Vec<ItemStack> = t.cost.iter().flatten().cloned().collect();
         // As many as can be: at most a full inventory's worth of rounds.
-        let rounds = if many && !costs.is_empty() { 36 * 64 } else { 1 };
+        let rounds = if many { 36 * 64 } else { 1 };
         let maxes: HashMap<String, u32> =
             costs.iter().map(|c| (c.item.to_string(), max_stack_size(host, &c.item).unwrap_or(64))).collect();
         let mut stock = goals::inventory(doll).unwrap_or_else(|| data.items.clone());
