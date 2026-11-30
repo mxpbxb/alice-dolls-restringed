@@ -3058,8 +3058,8 @@ impl Goal for Farmer {
                     cx.w.registry.resolve(&state).ok()
                 })
                 .flatten();
-            // A pumpkin comes off with Silk Touch: the block itself, whatever its loot says.
-            let silk = block == "minecraft:pumpkin";
+            // A pumpkin or melon comes off with Silk Touch: the block itself, whatever its loot says.
+            let silk = block == "minecraft:pumpkin" || block == "minecraft:melon";
             cx.events.push(MobEvent::BreakBlock { pos: self.target, drop: !silk, by: None, breaker: Some(m.id) });
             if silk {
                 cx.events.push(MobEvent::DropItem { mob: m.id, item: Arc::from(block), count: 1, at });
