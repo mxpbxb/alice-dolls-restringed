@@ -2837,6 +2837,9 @@ struct Farmer {
     block: Option<&'static str>,
     counter: i32,
     last_scan: i64,
+    last_sight: i64,
+    /// The last thing she gave up getting to: she doesn't set out for it again.
+    given_up: Option<[i32; 3]>,
 }
 
 impl Farmer {
@@ -2859,7 +2862,7 @@ impl Farmer {
         let eye = eye_block(m);
         let r = FARM_RANGE;
         let mut growing: Vec<([i32; 3], u32, u32, i32)> = Vec::new();
-        for dy in -FARM_HEIGHT..=FARM_HEIGHT {
+        for dy in -r..=r {
             for dx in -r..=r {
                 for dz in -r..=r {
                     let d = [dx, dy, dz];
@@ -2930,7 +2933,7 @@ impl Farmer {
         self.fill_farmland(m, cx);
         let w = cx.w;
         let [x, y, z] = eye_block(m);
-        for j in 0..FARM_HEIGHT {
+        for j in 0..FARM_RANGE {
             let p = [x, y - j, z];
             let name = name_at(w, p);
             if !matches!(&*name, "minecraft:dirt" | "minecraft:grass_block") {
@@ -2956,7 +2959,7 @@ impl Farmer {
                 break;
             }
         }
-        for j in 0..FARM_HEIGHT {
+        for j in 0..FARM_RANGE {
             let p = [x, y - j, z];
             let above = add(p, [0, 1, 0]);
             if &*name_at(w, p) != "minecraft:farmland" || !is_air(&name_at(w, above)) {
@@ -3006,7 +3009,7 @@ impl Goal for Farmer {
         let eye = eye_block(m);
         let r = FARM_RANGE;
         let mut best: Option<([i32; 3], &'static str, i32)> = None;
-        for dy in -FARM_HEIGHT..=FARM_HEIGHT {
+        for dy in -r..=r {
             for dx in -r..=r {
                 for dz in -r..=r {
                     let d = [dx, dy, dz];
@@ -3020,6 +3023,30 @@ impl Goal for Farmer {
                 }
             }
         }
+        // Nothing close: a wider look, now and then, for the nearest ripe thing in sight.
+        if best.is_none() && cx.w.game_time - self.last_sight >= SIGHT_GAP {
+            self.last_sight = cx.w.game_time;
+            let s = SIGHT_RANGE;
+            let mut far: Option<([i32; 3], &'static str, i32)> = None;
+            for dy in -r..=r {
+                for dx in -s..=s {
+                    for dz in -s..=s {
+                        let across = dx * dx + dz * dz;
+                        if across > s * s || far.is_some_and(|b| b.2 <= across) {
+                            continue;
+                        }
+                        let d = [dx, dy, dz];
+                        if self.given_up == Some(add(eye, d)) {
+                            continue;
+                        }
+                        if let Some(block) = harvestable(cx.w, add(eye, d)) {
+                            far = Some((add(eye, d), block, across));
+                        }
+                    }
+                }
+            }
+            best = far;
+        }
         let Some((at, block, _)) = best else { return false };
         self.target = at;
         self.block = Some(block);
@@ -3027,8 +3054,13 @@ impl Goal for Farmer {
     }
     fn can_continue(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
         let at = [m.position.x.floor() as i32, m.position.y.floor() as i32, m.position.z.floor() as i32];
+        let (dx, dz) = (at[0] - self.target[0], at[2] - self.target[2]);
+        if self.counter >= HARVEST_GIVE_UP {
+            self.given_up = Some(self.target);
+        }
         farming(m)
-            && steps(at, self.target) <= FARM_RANGE + 1
+            && dx * dx + dz * dz <= (SIGHT_RANGE + 2) * (SIGHT_RANGE + 2)
+            && self.counter < HARVEST_GIVE_UP
             && self.block.is_some_and(|b| *name_at(cx.w, self.target) == *b)
     }
     fn start(&mut self, _: &mut Mob, _: &mut Cx) {
@@ -3045,10 +3077,14 @@ impl Goal for Farmer {
         let Some(block) = self.block else { return };
         let at = self.target.map(|c| f64::from(c) + 0.5);
         m.look_at(at);
-        if self.counter == 0 {
+        // Something seen from afar she walks over to first (finding her way again each second) and
+        // harvests once it is within her reach, as she does what is close.
+        let feet = [m.position.x.floor() as i32, m.position.y.floor() as i32, m.position.z.floor() as i32];
+        let close = steps(feet, self.target) <= FARM_RANGE;
+        if self.counter == 0 || (!close && self.counter % 20 == 0) {
             m.nav_move_to(cx.w, at, 1.0);
         }
-        if self.counter == self.last_scan_gap(m) {
+        if self.counter >= self.last_scan_gap(m) && close {
             // A cocoa pod is put back as a new one, on the same side of its log.
             let new_pod = (block == "minecraft:cocoa")
                 .then(|| {
