@@ -1,0 +1,16 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "pattern": [
+    "MMM",
+    "MHM",
+    "MMM"
+  ],
+  "key": {
+    "M": "minecraft:glistering_melon_slice",
+    "H": "alice_dolls:doll_core"
+  },
+  "result": {
+    "id": "alice_dolls:eirin_doll"
+  }
+}

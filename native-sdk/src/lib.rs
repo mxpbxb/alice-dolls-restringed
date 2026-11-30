@@ -131,7 +131,7 @@ const fn base(name: &'static str, item: &'static str, sprite: &'static str, held
     Doll { name, item, sprite, held, slots: DOLL_SLOTS, look: model::Look::Base }
 }
 
-static DOLLS: [Doll; 21] = [
+static DOLLS: [Doll; 22] = [
     base(goals::SHANGHAI, "alice_dolls:shanghai_doll", "alice_dolls:entity/shanghai", "minecraft:golden_sword"),
     base(goals::HORAI, "alice_dolls:horai_doll", "alice_dolls:entity/horai", "minecraft:golden_pickaxe"),
     base(goals::DIAMOND_HORAI, "alice_dolls:diamond_horai_doll", "alice_dolls:entity/horai", "minecraft:diamond_pickaxe"),
@@ -237,6 +237,15 @@ static DOLLS: [Doll; 21] = [
         held: "",
         slots: joon::SLOTS,
         look: model::Look::Boxes(&model::JOON),
+    },
+    // Eirin heals her owner and their other dolls.
+    Doll {
+        name: goals::EIRIN,
+        item: "alice_dolls:eirin_doll",
+        sprite: "alice_dolls:entity/eirin",
+        held: "",
+        slots: EXTRA_SLOTS,
+        look: model::Look::Boxes(&model::EIRIN),
     },
 ];
 
@@ -1595,6 +1604,11 @@ fn store_some(items: &mut [Option<ItemStack>], stack: &ItemStack, max: u32) -> u
 
 /// The Goliath (either kind) the player is looking at within five blocks: the body it draws, a
 /// block across and 2.75 tall, not the small box it stands on.
+/// Whether `player` wears an Eirin doll on their head, its AI on.
+fn wears_eirin(player: u128) -> bool {
+    goals::riders().into_iter().any(|id| known(id).is_some_and(|k| k.owner == player && k.doll.name == goals::EIRIN))
+}
+
 fn add_riding_effect(host: &mut dyn ServerHost, owner: u128, effect: &str, amplifier: i32) {
     let Some(player) = host.player(owner) else { return };
     let Some(living) = host.living(player.entity()) else { return };
@@ -4256,6 +4270,13 @@ impl Hooks for Mod {
                 mod_api::WorldDepth::Tested,
             ).textured(mod_api::PipelineTexture::Sprite(texture)));
         }
+        // Eirin's star: Touhou Items' grey star danmaku, tinted red.
+        let shader = mod_api::Identifier::parse("alice_dolls_native:danmaku").unwrap();
+        let texture = mod_api::Identifier::parse("thkaguyamod:item/star_shot").unwrap();
+        event.pipelines.push(mod_api::RenderPipeline::new(
+            doll_pipeline("star_shot"), shader, mod_api::PipelineBlend::Translucent,
+            mod_api::WorldDepth::Tested,
+        ).textured(mod_api::PipelineTexture::Sprite(texture)));
     }
 
     fn submit_custom_geometry(&self, host: &dyn ClientHost, event: &mut SubmitCustomGeometryEvent<'_>) {
@@ -4314,7 +4335,13 @@ impl Hooks for Mod {
             let centre = [0, 1, 2].map(|i| was[i] + (at[i] - was[i]) * partial);
             // Touhou Items Mod's own danmaku: Marisa's a yellow star-light, Reimu's a red talisman.
             // Patchouli's orb: a big violet glow round a white core.
-            let quads: &[(&str, [f32; 4], f64, [u8; 4])] = if kind == 2 {
+            let quads: &[(&str, [f32; 4], f64, [u8; 4])] = if kind == 3 {
+                // Eirin's: a red star in a soft red glow.
+                &[
+                    ("light", [0.0, 0.0, 8.0, 16.0], 0.5, [255, 60, 70, 150]),
+                    ("star_shot", [0.0, 0.0, 16.0, 16.0], 0.3, [255, 60, 70, 255]),
+                ]
+            } else if kind == 2 {
                 &[
                     ("light", [0.0, 0.0, 8.0, 16.0], 0.8, [170, 90, 255, 220]),
                     ("light", [0.0, 0.0, 8.0, 16.0], 0.35, [255, 255, 255, 255]),
@@ -4806,6 +4833,22 @@ impl Hooks for Mod {
             last.extend(players.iter().map(|p| (p.uuid, p.position)));
             goals::set_owners(seen);
         }
+        // Each player's health, for Eirin; and the healing her stars, and her wearers' blows, bring.
+        let health: Vec<(u128, (f32, f32))> = players
+            .iter()
+            .map(|p| {
+                let max = host.player(p.uuid).and_then(|pl| host.living(pl.entity())).and_then(|l| l.max_health(host));
+                (p.uuid, (p.health, max.unwrap_or(20.0)))
+            })
+            .collect();
+        goals::set_owner_health(health);
+        for (player, amount) in goals::take_player_heals() {
+            if let Some(pl) = host.player(player)
+                && let Some(living) = host.living(pl.entity())
+            {
+                living.heal(host, amount);
+            }
+        }
         // The blows dolls struck at players who hurt them or their owner: the doll is the attacker.
         // Done in the dolls' own ticks if their level isn't the one in place.
         for (hurt, rescuer) in goals::take_rescues() {
@@ -5260,6 +5303,10 @@ impl Hooks for Mod {
             let amplifier = u8::try_from(ayas * 2 - 1).unwrap_or(u8::MAX).min(AYA_SPEED_MAX);
             add_riding_effect(host, data.owner, "minecraft:speed", i32::from(amplifier));
         }
+        // Eirin on her owner's head: Regeneration while she rides.
+        if riding_name == Some(goals::EIRIN) && due_now {
+            add_riding_effect(host, data.owner, "minecraft:regeneration", 0);
+        }
         if riding_name == Some(goals::PATCHOULI) && due_now {
             add_riding_effect(host, data.owner, "minecraft:slowness", 0);
         }
@@ -5444,6 +5491,21 @@ impl Hooks for Mod {
     /// Who hurt a doll, or a player: the dolls remember it for half a minute and fight back (a doll
     /// at a mob, or at a player who hurt it or its owner). A doll's own owner is never its foe.
     fn living_incoming_damage(&self, _: &mut dyn LevelRandomHost, event: &mut LivingIncomingDamageEvent<'_>) -> Flow {
+        // A player wearing Eirin on their head who strikes another player heals them by what the blow
+        // would have done: no harm, so no knockback and no fire either.
+        if event.kind == "minecraft:player"
+            && event.source.damage_type.strip_prefix("minecraft:").unwrap_or(event.source.damage_type) == "player_attack"
+            && let (Ok(victim), Ok(striker)) = (u32::try_from(event.entity), u32::try_from(event.source.causing))
+            && victim != striker
+            && let Some((victim, striker)) = PLAYER_IDS.lock().ok().and_then(|ids| Some((*ids.get(&victim)?, *ids.get(&striker)?)))
+            && wears_eirin(striker)
+        {
+            let amount = event.container.new_damage();
+            if amount > 0.0 {
+                goals::heal_player(victim, amount);
+            }
+            return Flow::Cancel;
+        }
         remember_attack(event);
         // No doll suffocates: one on its owner's head in a low tunnel, or digging, is inside a block.
         if event.kind == KIND

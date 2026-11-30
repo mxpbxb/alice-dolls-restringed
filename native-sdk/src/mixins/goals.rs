@@ -36,6 +36,7 @@ fn kind_of(m: &Mob) -> Option<Kind> {
         PATCHOULI => Some(Kind::Patchouli),
         ALICE => Some(Kind::Alice),
         JOON => Some(Kind::Joon),
+        EIRIN => Some(Kind::Eirin),
         _ => None,
     }
 }
@@ -342,6 +343,14 @@ fn tick_doll(m: &mut Mob, w: &MobWorld) {
         m.attrs.speed *= 1.3;
     }
     let Some(state) = state(m.id) else { return };
+    // Eirin's stars: the healing that has reached it, and its health for her to see.
+    let healed = take_doll_heal(m.id);
+    if healed > 0.0 && m.alive() {
+        m.health = (m.health + healed).min(health);
+    }
+    if let Ok(mut h) = DOLL_HP.lock() {
+        h.insert(m.id, (if m.alive() { m.health } else { 0.0 }, health));
+    }
     if m.alive() && m.health < health * RESCUE_SHARE {
         in_distress(m, w, state.owner);
     }
@@ -482,6 +491,10 @@ fn tick_doll(m: &mut Mob, w: &MobWorld) {
         Kind::Alice => {}
         // Joon follows whoever she is with (her owner, or the player she is visiting) and trades.
         Kind::Joon => {}
+        // Eirin heals her owner and their other dolls.
+        Kind::Eirin => {
+            ai.goals.add(1, Medic::default());
+        }
     }
     let idle = kind == Kind::Alice;
     // Alice, Yukari and Joon attack nothing at all (nor pick anything up).
@@ -2541,6 +2554,212 @@ impl Goal for Snipe {
     }
     fn name(&self) -> &'static str {
         "Snipe"
+    }
+}
+
+/// Eirin's red star in flight: it homes in on whom it heals, and touches nothing else.
+#[derive(Clone, Debug)]
+struct Star {
+    at: [f64; 3],
+    mark: Mark,
+    age: i32,
+}
+
+const STAR_SPEED: f64 = 0.6;
+const STAR_LIFE: i32 = 100;
+/// How far off Eirin sees who needs her.
+const MEDIC_RANGE: f64 = 16.0;
+/// How near she walks up to a hurt doll before she shoots.
+const MEDIC_REACH: f64 = 4.0;
+/// How long she walks after a doll before she gives it up.
+const MEDIC_PATIENCE: i32 = 200;
+
+/// Eirin heals with a red star that heals [`EIRIN_HEAL`] where it lands: her owner every thirty
+/// seconds while they are hurt, and the hurt dolls of her owner's, which she walks up to.
+#[derive(Clone, Debug, Default)]
+struct Medic {
+    star: Option<Star>,
+    patient: Option<Mark>,
+    owner_due: i64,
+    doll_due: i64,
+    last_scan: i64,
+    last_path: i64,
+    walked: i32,
+}
+
+impl Medic {
+    fn allowed(m: &Mob) -> bool {
+        m.alive() && state(m.id).is_some_and(|s| s.enabled)
+    }
+    /// Whether she may walk: not from her owner's head, nor off her standby block.
+    fn walks(m: &Mob) -> bool {
+        !in_mode(m, RIDE) && !in_mode(m, STANDBY)
+    }
+    /// Where `mark` stands, and the middle of it to aim at, while it is alive and in her level.
+    fn where_is(w: &MobWorld, mark: Mark) -> Option<([f64; 3], [f64; 3])> {
+        match mark {
+            Mark::Mob(id) => w
+                .seen(id)
+                .filter(|s| s.alive)
+                .map(|s| (pos(s), [s.position.x, (s.position.y + s.eye_y) / 2.0, s.position.z])),
+            Mark::Player(_) => Snipe::where_is(w, mark),
+        }
+    }
+    /// Whether `mark` is still hurt.
+    fn hurt(mark: Mark) -> bool {
+        let below = |(health, max): (f32, f32)| health > 0.0 && health < max;
+        match mark {
+            Mark::Mob(id) => DOLL_HP.lock().ok().and_then(|h| h.get(&id).copied()).is_some_and(below),
+            Mark::Player(p) => owner_health(p).is_some_and(below),
+        }
+    }
+    /// Whom she heals next: her owner if they are hurt and due, else the nearest hurt doll of theirs.
+    fn pick(&self, m: &Mob, cx: &Cx) -> Option<Mark> {
+        let owner = state(m.id).map_or(0, |s| s.owner);
+        let now = cx.w.game_time;
+        let near = |at: [f64; 3]| distance_sqr(m, at) <= MEDIC_RANGE * MEDIC_RANGE;
+        if owner != 0
+            && now >= self.owner_due
+            && Self::hurt(Mark::Player(owner))
+            && Self::where_is(cx.w, Mark::Player(owner)).is_some_and(|(at, _)| near(at))
+        {
+            return Some(Mark::Player(owner));
+        }
+        if now < self.doll_due {
+            return None;
+        }
+        cx.w.others
+            .iter()
+            .filter(|s| s.id != m.id && s.alive && same_owner(m.id, s.id) && Self::hurt(Mark::Mob(s.id)))
+            .map(|s| (distance_sqr(m, pos(s)), s.id))
+            .filter(|&(d, _)| d <= MEDIC_RANGE * MEDIC_RANGE)
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, id)| Mark::Mob(id))
+    }
+    fn fire(&mut self, m: &mut Mob, cx: &mut Cx, mark: Mark) {
+        let muzzle = [m.position.x, m.position.y + m.kind.eye_height, m.position.z];
+        self.star = Some(Star { at: muzzle, mark, age: 0 });
+        cx.events.push(MobEvent::Sound("entity.illusioner.cast_spell", muzzle, 0.6, 1.5));
+        m.swing();
+        mark_swing(m.id);
+    }
+    fn fly(&mut self, m: &Mob, cx: &mut Cx) {
+        let Some(star) = self.star.as_mut() else { return };
+        star.age += 1;
+        let was = star.at;
+        let landed = match Self::where_is(cx.w, star.mark) {
+            None => true,
+            Some(_) if star.age > STAR_LIFE => true,
+            Some((_, aim)) => {
+                let d = [aim[0] - star.at[0], aim[1] - star.at[1], aim[2] - star.at[2]];
+                let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+                if len <= STAR_SPEED + 0.5 {
+                    match star.mark {
+                        Mark::Mob(id) => heal_doll(id, EIRIN_HEAL),
+                        Mark::Player(p) => heal_player(p, EIRIN_HEAL),
+                    }
+                    cx.events.push(MobEvent::ParticleAt { kind: "happy_villager", at: aim, velocity: [0.0; 3] });
+                    cx.events.push(MobEvent::Sound("entity.player.levelup", aim, 0.4, 1.8));
+                    true
+                } else {
+                    for c in 0..3 {
+                        star.at[c] += d[c] / len * STAR_SPEED;
+                    }
+                    cx.events.push(MobEvent::ParticleColored { at: star.at, color: [1.0, 0.2, 0.25] });
+                    false
+                }
+            }
+        };
+        let at = star.at;
+        if landed {
+            self.star = None;
+        }
+        if let Ok(mut f) = FLYING.lock() {
+            if landed {
+                f.remove(&m.id);
+            } else {
+                f.insert(m.id, (3, vec![(at, was)]));
+            }
+        }
+    }
+}
+
+impl Goal for Medic {
+    fn flags(&self) -> u8 {
+        goals::MOVE | goals::LOOK
+    }
+    fn can_use(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
+        if !Self::allowed(m) || cx.w.game_time - self.last_scan < 20 {
+            return false;
+        }
+        self.last_scan = cx.w.game_time;
+        self.patient = self.pick(m, cx);
+        self.patient.is_some()
+    }
+    fn can_continue(&mut self, m: &mut Mob, _: &mut Cx) -> bool {
+        self.star.is_some() || (Self::allowed(m) && self.patient.is_some() && self.walked < MEDIC_PATIENCE)
+    }
+    fn start(&mut self, _: &mut Mob, _: &mut Cx) {
+        self.walked = 0;
+        self.last_path = 0;
+    }
+    fn stop(&mut self, m: &mut Mob, _: &mut Cx) {
+        // A doll she gave up on waits its turn again.
+        if matches!(self.patient.take(), Some(Mark::Mob(_))) {
+            self.doll_due = self.doll_due.max(self.last_scan + EIRIN_DOLL_EVERY);
+        }
+        self.star = None;
+        m.nav_stop();
+        if let Ok(mut f) = FLYING.lock() {
+            f.remove(&m.id);
+        }
+    }
+    fn every_tick(&self) -> bool {
+        true
+    }
+    fn tick(&mut self, m: &mut Mob, cx: &mut Cx) {
+        self.fly(m, cx);
+        let Some(mark) = self.patient else { return };
+        let Some((at, aim)) = Self::where_is(cx.w, mark).filter(|_| Self::allowed(m) && Self::hurt(mark)) else {
+            self.patient = None;
+            return;
+        };
+        m.look_at(aim);
+        let reach = match mark {
+            Mark::Mob(_) if Self::walks(m) => MEDIC_REACH,
+            _ => MEDIC_RANGE,
+        };
+        let sees = match mark {
+            Mark::Mob(id) => m.sees(cx.w, Who::Mob(id)),
+            Mark::Player(_) => Snipe::in_sight(m, cx.w, mark, aim),
+        };
+        if self.star.is_none() && sees && distance_sqr(m, at) <= reach * reach {
+            m.nav_stop();
+            self.fire(m, cx, mark);
+            match mark {
+                Mark::Player(_) => self.owner_due = cx.w.game_time + EIRIN_OWNER_EVERY,
+                Mark::Mob(_) => self.doll_due = cx.w.game_time + EIRIN_DOLL_EVERY,
+            }
+            self.patient = None;
+            return;
+        }
+        if !Self::walks(m) {
+            if distance_sqr(m, at) > reach * reach {
+                self.patient = None;
+            }
+            return;
+        }
+        self.walked += 1;
+        if cx.w.game_time - self.last_path >= 10 {
+            self.last_path = cx.w.game_time;
+            m.nav_move_to_entity(cx.w, at, 0, 1.0);
+        }
+    }
+    fn box_clone(&self) -> Box<dyn Goal> {
+        Box::new(self.clone())
+    }
+    fn name(&self) -> &'static str {
+        "Medic"
     }
 }
 
