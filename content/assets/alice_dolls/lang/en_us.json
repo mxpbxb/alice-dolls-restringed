@@ -45,5 +45,6 @@
   "item.alice_dolls.alice_doll": "Alice Doll",
   "item.alice_dolls.joon_doll": "Joon Doll",
   "item.alice_dolls.eirin_doll": "Eirin Doll",
-  "entity.alice_dolls.doll": "Doll"
+  "entity.alice_dolls.doll": "Doll",
+  "item.alice_dolls.nitori_doll": "Nitori Doll"
 }

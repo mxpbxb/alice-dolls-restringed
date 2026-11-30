@@ -37,6 +37,7 @@ fn kind_of(m: &Mob) -> Option<Kind> {
         ALICE => Some(Kind::Alice),
         JOON => Some(Kind::Joon),
         EIRIN => Some(Kind::Eirin),
+        NITORI => Some(Kind::Nitori),
         _ => None,
     }
 }
@@ -495,6 +496,10 @@ fn tick_doll(m: &mut Mob, w: &MobWorld) {
         Kind::Eirin => {
             ai.goals.add(1, Medic::default());
         }
+        // Nitori builds her owner's Horizonmatica placement round her.
+        Kind::Nitori => {
+            ai.goals.add(1, Builder::default());
+        }
     }
     let idle = kind == Kind::Alice;
     // Alice, Yukari and Joon attack nothing at all (nor pick anything up).
@@ -559,7 +564,8 @@ fn wear_armour(m: &mut Mob) {
     let items = inventory(m.id).unwrap_or_default();
     let n = items.len();
     let mut want: [Option<ItemStack>; 4] = Default::default();
-    if n >= ARMOUR_SLOTS {
+    // Nitori's one row is all storage.
+    if n >= ARMOUR_SLOTS && kind_of(m) != Some(Kind::Nitori) {
         for (part, slot) in want.iter_mut().enumerate() {
             if let Some(s) = items[armour_slot(n, part)].clone()
                 && armour_part(&s.item) == Some(part)
@@ -4838,5 +4844,246 @@ impl Goal for Mission {
     }
     fn name(&self) -> &'static str {
         "GuignolMission"
+    }
+}
+
+// ---- Nitori ----
+
+/// How near Nitori must be to put a block down: from her eyes to its middle.
+const BUILD_REACH: f64 = 4.5;
+/// Ticks between two blocks.
+const BUILD_EVERY: i64 = 5;
+/// How fast she flies to a block out of reach, on patrol: blocks a tick.
+const BUILD_FLY: f64 = 0.3;
+/// Ticks she tries for one block before leaving it for now.
+const BUILD_PATIENCE: i32 = 200;
+/// How long a block she gave up on is left alone, and how long she waits to say the same again.
+const BUILD_SKIP_TICKS: i64 = 600;
+
+/// Nitori builds her owner's Horizonmatica placement: each block of it that isn't there yet (and
+/// where nothing but air, water or plants stands), from her own row, for [`NITORI_BLOCK_FE`] a
+/// block. In reach she builds in every mode; on patrol she flies to the rest.
+#[derive(Clone, Debug, Default)]
+struct Builder {
+    target: Option<(BuildJob, horizon_world::registry::BlockStateId)>,
+    next_scan: i64,
+    next_place: i64,
+    tried: i32,
+    skip: Vec<([i32; 3], i64)>,
+    said: Option<(String, i64)>,
+}
+
+/// The game's state for `text`, as `/setblock` reads it; None for an unknown block or property.
+fn state_named(w: &MobWorld, text: &str) -> Option<horizon_world::registry::BlockStateId> {
+    let (name, props) = split_state(text)?;
+    let mut state = w.registry.state(w.registry.default_state(name)?)?.clone();
+    for (k, v) in props {
+        if !state.properties.contains_key(k) {
+            return None;
+        }
+        state.properties.insert(k.into(), v.into());
+    }
+    w.registry.resolve(&state).ok()
+}
+
+fn block_middle(at: [i32; 3]) -> [f64; 3] {
+    [f64::from(at[0]) + 0.5, f64::from(at[1]) + 0.5, f64::from(at[2]) + 0.5]
+}
+
+impl Builder {
+    fn allowed(m: &Mob) -> bool {
+        m.alive() && state(m.id).is_some_and(|s| s.enabled)
+    }
+    fn flies(m: &Mob) -> bool {
+        in_mode(m, PATROL)
+    }
+    fn eye(m: &Mob) -> [f64; 3] {
+        [m.position.x, m.position.y + m.kind.eye_height, m.position.z]
+    }
+    fn in_reach(m: &Mob, at: [i32; 3]) -> bool {
+        let (e, c) = (Self::eye(m), block_middle(at));
+        (0..3).map(|i| (e[i] - c[i]).powi(2)).sum::<f64>() <= BUILD_REACH * BUILD_REACH
+    }
+    /// Says `text` to her owner, but not the same again for a while.
+    fn tell(&mut self, m: &Mob, now: i64, text: String) {
+        if self.said.as_ref().is_some_and(|(said, at)| *said == text && now - at < BUILD_SKIP_TICKS) {
+            return;
+        }
+        say(m.id, 1, text.clone());
+        self.said = Some((text, now));
+    }
+    /// What the block at `job` needs: its state, while it isn't there and the spot takes a block.
+    fn wanted(w: &MobWorld, job: &BuildJob) -> Option<horizon_world::registry::BlockStateId> {
+        let want = state_named(w, &job.state)?;
+        let have = w.world.block(job.at[0], job.at[1], job.at[2]);
+        (have != want && w.facts.get(have).replaceable).then_some(want)
+    }
+    /// The item that puts `state` down; None for one with no item (water, fire).
+    fn item_for(w: &MobWorld, state: horizon_world::registry::BlockStateId) -> Option<Arc<str>> {
+        let item = w.facts.get(state).item.clone();
+        (!item.is_empty() && &*item != "minecraft:air").then_some(item)
+    }
+    fn carries(m: &Mob, item: &str) -> bool {
+        inventory(m.id).is_some_and(|items| items.iter().flatten().any(|s| &*s.item == item && s.count > 0))
+    }
+    /// The next block to build: the first of her list she can reach (or fly to) and carries.
+    fn pick(&mut self, m: &Mob, cx: &Cx) -> bool {
+        let now = cx.w.game_time;
+        self.skip.retain(|(_, until)| *until > now);
+        let jobs = jobs(m.id);
+        let mut missing: Option<Arc<str>> = None;
+        let mut todo = false;
+        for job in jobs {
+            if self.skip.iter().any(|(at, _)| *at == job.at) {
+                continue;
+            }
+            let Some(want) = Self::wanted(cx.w, &job) else { continue };
+            let Some(item) = Self::item_for(cx.w, want) else { continue };
+            if !Self::flies(m) && !Self::in_reach(m, job.at) {
+                continue;
+            }
+            todo = true;
+            if !Self::carries(m, &item) {
+                missing.get_or_insert(item);
+                continue;
+            }
+            self.target = Some((job, want));
+            return true;
+        }
+        if let Some(item) = missing {
+            let name = item.strip_prefix("minecraft:").unwrap_or(&item).replace('_', " ");
+            self.tell(m, now, format!("I need {name} to build on"));
+        } else if !todo {
+            self.said = None;
+        }
+        false
+    }
+}
+
+impl Goal for Builder {
+    fn flags(&self) -> u8 {
+        goals::MOVE | goals::LOOK
+    }
+    fn can_use(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
+        if !Self::allowed(m) || cx.w.game_time < self.next_scan {
+            return false;
+        }
+        self.next_scan = cx.w.game_time + 10;
+        if energy(m.id).unwrap_or(0) < NITORI_BLOCK_FE {
+            if !jobs(m.id).is_empty() {
+                let now = cx.w.game_time;
+                self.tell(m, now, "I'm out of power: put a charged battery in my battery slot".into());
+            }
+            return false;
+        }
+        self.pick(m, cx)
+    }
+    fn can_continue(&mut self, m: &mut Mob, _: &mut Cx) -> bool {
+        Self::allowed(m) && self.target.is_some() && self.tried < BUILD_PATIENCE
+    }
+    fn start(&mut self, _: &mut Mob, _: &mut Cx) {
+        self.tried = 0;
+    }
+    fn stop(&mut self, m: &mut Mob, _: &mut Cx) {
+        self.target = None;
+        if !in_mode(m, RIDE) {
+            m.no_gravity = false;
+        }
+    }
+    fn every_tick(&self) -> bool {
+        true
+    }
+    fn tick(&mut self, m: &mut Mob, cx: &mut Cx) {
+        let Some((job, want)) = self.target.clone() else { return };
+        let now = cx.w.game_time;
+        // Built meanwhile, by someone else, or something else is in the way now.
+        if Self::wanted(cx.w, &job) != Some(want) {
+            self.target = None;
+            return;
+        }
+        let middle = block_middle(job.at);
+        m.look_at(middle);
+        self.tried += 1;
+        if self.tried >= BUILD_PATIENCE {
+            self.skip.push((job.at, now + BUILD_SKIP_TICKS));
+            self.target = None;
+            return;
+        }
+        let flying = Self::flies(m);
+        if !Self::in_reach(m, job.at) {
+            if !flying {
+                self.target = None;
+                return;
+            }
+            // Straight at a point over the block, climbing over whatever is in the way.
+            let aim = [middle[0], middle[1] + 1.5, middle[2]];
+            let d = [aim[0] - m.position.x, aim[1] - m.position.y, aim[2] - m.position.z];
+            let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-6);
+            let speed = BUILD_FLY.min(len);
+            let mut v = [d[0] / len * speed, d[1] / len * speed, d[2] / len * speed];
+            if m.horizontal_collision {
+                v[1] = 0.3;
+            }
+            m.nav_stop();
+            m.no_gravity = true;
+            m.fall_distance = 0.0;
+            m.velocity = horizon_core::geometry::Vec3::new(v[0], v[1], v[2]);
+            return;
+        }
+        if flying {
+            // In reach, she hovers where she is.
+            m.no_gravity = true;
+            m.fall_distance = 0.0;
+            m.velocity = horizon_core::geometry::Vec3::new(0.0, 0.0, 0.0);
+        }
+        if now < self.next_place {
+            return;
+        }
+        let Some(item) = Self::item_for(cx.w, want) else {
+            self.target = None;
+            return;
+        };
+        if energy(m.id).unwrap_or(0) < NITORI_BLOCK_FE {
+            self.target = None;
+            return;
+        }
+        let took = edit_inventory(m.id, |items| {
+            let Some(slot) = items.iter().position(|s| s.as_ref().is_some_and(|s| *s.item == *item && s.count > 0)) else {
+                return false;
+            };
+            if let Some(s) = items[slot].as_mut() {
+                s.count -= 1;
+                if s.count == 0 {
+                    items[slot] = None;
+                }
+            }
+            true
+        });
+        if took != Some(true) || !spend_energy(m.id, NITORI_BLOCK_FE) {
+            self.target = None;
+            return;
+        }
+        cx.events.push(MobEvent::PlaceBlock { mob: m.id, pos: job.at, state: want });
+        let sounds = &cx.w.facts.get(want).sounds;
+        if !sounds.place.is_empty() {
+            cx.events.push(MobEvent::ProfessionWorkSound(sounds.place.clone(), middle, (sounds.volume + 1.0) / 2.0, sounds.pitch * 0.8));
+        }
+        job_done(m.id, job.at);
+        worked(m.id);
+        m.swing();
+        mark_swing(m.id);
+        self.next_place = now + BUILD_EVERY;
+        self.target = None;
+        // The next block straight away, while she has it.
+        self.next_scan = 0;
+        if !self.pick(m, cx) {
+            self.target = None;
+        }
+    }
+    fn box_clone(&self) -> Box<dyn Goal> {
+        Box::new(self.clone())
+    }
+    fn name(&self) -> &'static str {
+        "NitoriBuilder"
     }
 }

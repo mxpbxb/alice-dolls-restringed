@@ -21,6 +21,8 @@ mod net;
 mod joon;
 mod joon_play;
 mod joon_ui;
+mod horizonmatica;
+mod nitori;
 mod players;
 pub mod stacks;
 pub mod goals;
@@ -131,7 +133,7 @@ const fn base(name: &'static str, item: &'static str, sprite: &'static str, held
     Doll { name, item, sprite, held, slots: DOLL_SLOTS, look: model::Look::Base }
 }
 
-static DOLLS: [Doll; 22] = [
+static DOLLS: [Doll; 23] = [
     base(goals::SHANGHAI, "alice_dolls:shanghai_doll", "alice_dolls:entity/shanghai", "minecraft:golden_sword"),
     base(goals::HORAI, "alice_dolls:horai_doll", "alice_dolls:entity/horai", "minecraft:golden_pickaxe"),
     base(goals::DIAMOND_HORAI, "alice_dolls:diamond_horai_doll", "alice_dolls:entity/horai", "minecraft:diamond_pickaxe"),
@@ -247,7 +249,19 @@ static DOLLS: [Doll; 22] = [
         slots: EXTRA_SLOTS,
         look: model::Look::Boxes(&model::EIRIN),
     },
+    // Nitori builds her owner's Horizonmatica placements, on power: one row, and a battery slot.
+    Doll {
+        name: goals::NITORI,
+        item: "alice_dolls:nitori_doll",
+        sprite: "alice_dolls:entity/nitori",
+        held: "",
+        slots: INVENTORY,
+        look: model::Look::Boxes(&model::NITORI),
+    },
 ];
+
+/// Nitori's battery slot: the first cell of her bauble grid.
+pub(crate) const NITORI_BATTERY: usize = 0;
 
 fn doll_named(name: &str) -> Option<&'static Doll> {
     DOLLS.iter().find(|d| d.name == name)
@@ -316,6 +330,8 @@ struct DollData {
     trades: Vec<joon::Trade>,
     /// On standby, the block it keeps to: where it was when it was put on standby.
     standby_at: Option<[i32; 3]>,
+    /// Nitori's power, in FE.
+    energy: u32,
 }
 
 impl Default for DollData {
@@ -337,6 +353,7 @@ impl Default for DollData {
             tag: 0,
             trades: Vec::new(),
             standby_at: None,
+            energy: 0,
         }
     }
 }
@@ -386,6 +403,9 @@ fn encode(data: &DollData) -> Result<Compound, AttachmentError> {
     }
     if let Some(s) = data.standby_at {
         tag.insert("standby_at".into(), Tag::IntArray(s.to_vec()));
+    }
+    if data.energy > 0 {
+        tag.insert("energy".into(), Tag::Int(data.energy.min(i32::MAX as u32) as i32));
     }
     Ok(tag)
 }
@@ -453,6 +473,10 @@ fn decode(tag: &Compound) -> Result<DollData, AttachmentError> {
         standby_at: match tag.get(&"standby_at".into()) {
             Some(Tag::IntArray(v)) if v.len() == 3 => Some([v[0], v[1], v[2]]),
             _ => None,
+        },
+        energy: match tag.get(&"energy".into()) {
+            Some(Tag::Int(n)) => (*n).max(0) as u32,
+            _ => 0,
         },
     };
     fit_baubles(&mut data);
@@ -741,7 +765,7 @@ static DRESS_FAILED: LazyLock<Mutex<std::collections::HashSet<u32>>> = LazyLock:
 fn worn_wanted(doll: &Doll, items: &[Option<ItemStack>]) -> [Option<ItemStack>; 4] {
     let n = items.len();
     std::array::from_fn(|part| {
-        if n < goals::ARMOUR_SLOTS || doll.name == goals::JOON {
+        if n < goals::ARMOUR_SLOTS || goals::wears_nothing(doll.name) {
             return None;
         }
         items[goals::armour_slot(n, part)].clone().filter(|s| goals::armour_part(&s.item) == Some(part))
@@ -3667,7 +3691,10 @@ impl Mod {
         OPEN.lock().ok().map(|mut open| open.insert(player, (id, window)));
         GRID_OPEN.lock().ok().map(|mut grid| grid.insert(player, (offset, view)));
         OUTLINES_LOGGED.store(false, std::sync::atomic::Ordering::Relaxed);
-        if size > goals::ARMOUR_SLOTS + 1 && !joon {
+        if name == goals::NITORI {
+            let fe = goals::energy(id).unwrap_or(data.energy);
+            host.action_bar(player, Text::literal(format!("Nitori: {fe} / {} FE · the first cell of the 3x3 below is her battery slot", goals::NITORI_FE)));
+        } else if size > goals::ARMOUR_SLOTS + 1 && !joon {
             host.action_bar(player, Text::literal("Last 4 slots: armour (helmet last) · the one before: shield · the 3x3 below: baubles"));
         }
         if let Ok(mut views) = MENU_VIEWS.lock() {
@@ -4031,6 +4058,83 @@ impl Mod {
 
 }
 
+impl Mod {
+    /// Every two seconds, each Nitori out: her power charged from her battery and kept with her,
+    /// and her owner's client told where she is (for the blocks round her to build). The blocks
+    /// her owner's client sent are hers to build.
+    fn nitori_tick(&self, host: &mut dyn ServerHost) {
+        for (player, id, jobs) in nitori::take_jobs() {
+            let Some(k) = known(id).filter(|k| k.owner == player && k.doll.name == goals::NITORI) else { continue };
+            let _ = k;
+            let Some(at) = host.entity(id).and_then(|e| e.position(host)) else { continue };
+            let near = |p: &[i32; 3]| (0..3).map(|i| (f64::from(p[i]) + 0.5 - at[i]).powi(2)).sum::<f64>() <= nitori::JOB_RANGE * nitori::JOB_RANGE;
+            let jobs = jobs.into_iter().filter(|(p, _)| near(p)).map(|(at, state)| goals::BuildJob { at, state }).collect();
+            goals::set_jobs(id, jobs);
+        }
+        if NITORI_TICKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 40 != 0 {
+            return;
+        }
+        let nitoris: Vec<u32> = KNOWN
+            .lock()
+            .map(|k| k.iter().filter(|(_, k)| k.doll.name == goals::NITORI).map(|(id, _)| *id).collect())
+            .unwrap_or_default();
+        for id in nitoris {
+            if host.entity(id).is_some() {
+                self.nitori_charge(host, id);
+            }
+        }
+    }
+
+    fn nitori_charge(&self, host: &mut dyn ServerHost, id: u32) {
+        let holder = Holder::Entity(id);
+        let Ok(mut data) = DOLL.get(host, holder) else { return };
+        let Some(entity) = host.entity(id) else { return };
+        let mut fe = goals::energy(id).unwrap_or(data.energy).min(goals::NITORI_FE);
+        let mut changed = false;
+        if fe < goals::NITORI_FE
+            && let Some(battery) = data.baubles.get(NITORI_BATTERY).cloned().flatten()
+        {
+            match nitori::drain(host, &battery, (goals::NITORI_FE - fe).min(goals::NITORI_CHARGE)) {
+                Some((got, back)) if got > 0 => {
+                    fe += got;
+                    data.baubles[NITORI_BATTERY] = back;
+                    changed = true;
+                }
+                Some(_) => {}
+                None if data.owner != 0 && nitori::warn_once(id, &battery.item) => {
+                    host.action_bar(data.owner, Text::literal(format!("Nitori Doll : {} holds no power for me", battery.item)));
+                }
+                None => {}
+            }
+        }
+        goals::set_energy(id, fe);
+        if fe != data.energy {
+            data.energy = fe;
+            changed = true;
+        }
+        if changed {
+            if let Some(items) = goals::inventory(id) {
+                data.items = items;
+            }
+            if DOLL.set(host, holder, data.clone()).is_ok()
+                && let Some(doll) = doll_of(host, id)
+            {
+                remember(id, doll, &data);
+            }
+        }
+        if data.enabled
+            && data.owner != 0
+            && let (Some(at), Some(level)) = (entity.position(host), entity.level(host))
+        {
+            let dimension = level.dimension_id().to_owned();
+            send_doll_packet(host, data.owner, net::NITORI_AT, &net::encode_nitori_at(id, &dimension, at));
+        }
+    }
+}
+
+/// Server ticks counted, for Nitori's every two seconds.
+static NITORI_TICKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 fn receive_doll_packet(channel: &str, data: &[u8]) {
     match channel {
         net::FX => {
@@ -4051,6 +4155,7 @@ fn receive_doll_packet(channel: &str, data: &[u8]) {
             }
         }
         net::JOON => joon_ui::receive(data),
+        net::NITORI_AT => nitori::receive_at(data),
         net::PHOTO => {
             if let Some((eye, yaw, pitch)) = net::decode_photo(data)
                 && let Ok(mut p) = CLIENT_PHOTOS.lock()
@@ -4108,6 +4213,12 @@ impl mod_api::IPayloadHandler for DollPacket {
                 && acts.len() < 256
             {
                 acts.push((player.uuid(), act));
+            }
+        } else if self.0 == net::NITORI_JOBS {
+            if let Ok(player) = context.player()
+                && let Some((id, jobs)) = net::decode_jobs(&bytes.0)
+            {
+                nitori::receive_jobs(player.uuid(), id, jobs);
             }
         } else if context.client_host().is_ok() {
             receive_doll_packet(self.0, &bytes.0);
@@ -4257,6 +4368,9 @@ impl Hooks for Mod {
         // Joon's screens: optional, so a client without it still joins.
         payloads.optional().play_to_client(mod_api::PayloadId(net::JOON.into()), Some(std::sync::Arc::new(DollPacket(net::JOON))));
         payloads.optional().play_to_server(mod_api::PayloadId(net::JOON_ACT.into()), std::sync::Arc::new(DollPacket(net::JOON_ACT)));
+        // Nitori's building: optional both ways, so a client without it still joins.
+        payloads.optional().play_to_client(mod_api::PayloadId(net::NITORI_AT.into()), Some(std::sync::Arc::new(DollPacket(net::NITORI_AT))));
+        payloads.optional().play_to_server(mod_api::PayloadId(net::NITORI_JOBS.into()), std::sync::Arc::new(DollPacket(net::NITORI_JOBS)));
     }
 
     /// Marisa's stars and Reimu's amulets, as danmaku facing the camera: a star a yellow glow with a
@@ -4407,7 +4521,7 @@ impl Hooks for Mod {
                 event.draw.gui_draw_item_with(&stack, [sx, sy], Some(&short_count(*count)));
             }
         }
-        if size <= goals::ARMOUR_SLOTS || name.starts_with(goals::JOON) {
+        if size <= goals::ARMOUR_SLOTS || name.starts_with(goals::JOON) || name.starts_with(goals::NITORI) {
             return;
         }
         let first = !OUTLINES_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed);
@@ -4546,6 +4660,7 @@ impl Hooks for Mod {
     /// Aya's photos worth keeping: a screenshot each, as the original saved.
     fn client_tick_post(&self, host: &mut dyn ClientHost, _: &mut ClientTickPostEvent) {
         joon_ui::tick(host);
+        nitori::client_tick(host);
         // Her photo taken: the HUD as it was.
         let pov_over = AYA_POV.lock().is_ok_and(|p| p.is_none());
         if pov_over && let Some(mode) = AYA_HUD.lock().ok().and_then(|mut h| h.take()) {
@@ -4889,6 +5004,7 @@ impl Hooks for Mod {
             self.at_doll(host, doll, ORDER_WAIT, Box::new(move |m: &Mod, host: &mut dyn ServerHost| m.open_joon(host, player, doll, view)));
         }
         self.joon_tick(host);
+        self.nitori_tick(host);
         self.send_fx(host, &players);
         // Doll screens: each viewer's client told of theirs when it changes, and when it closes.
         count_big(host);
@@ -5996,6 +6112,7 @@ mod tests {
             giga: Some([-10, 63, 200]),
             tag: 77,
             standby_at: Some([4, 70, -9]),
+            energy: 31_500,
             trades: vec![joon::Trade::from_parts(vec![
                 Some(ItemStack::new("minecraft:emerald", 3)),
                 None,

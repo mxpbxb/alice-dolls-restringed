@@ -30,6 +30,7 @@ pub const PATCHOULI: &str = "Patchouli Doll";
 pub const ALICE: &str = "Alice Doll";
 pub const JOON: &str = "Joon Doll";
 pub const EIRIN: &str = "Eirin Doll";
+pub const NITORI: &str = "Nitori Doll";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -54,6 +55,8 @@ pub enum Kind {
     Alice,
     /// Eirin heals: her owner, and the other dolls of her owner's.
     Eirin,
+    /// Nitori builds her owner's Horizonmatica placements, on power from her battery.
+    Nitori,
 }
 
 /// Each doll's `getSpeed` next to the base doll's 0.28: Aya is quicker, Yuuka and Wakasagi slower.
@@ -1833,6 +1836,118 @@ pub fn just_blasted(id: u32) -> bool {
 
 /// A doll that hasn't reached its anchor in this long, path or no path, teleports to it.
 pub const ANCHOR_GIVE_UP: i32 = 30 * 20;
+
+// ---- Nitori: power and building ----
+
+/// Whether a doll wears no armour and holds no shield: all its slots are storage (Joon's stock,
+/// Nitori's one row).
+pub fn wears_nothing(name: &str) -> bool {
+    name == JOON || name == NITORI
+}
+
+/// What Nitori's battery holds, in FE.
+pub const NITORI_FE: u32 = 40_000;
+/// What one block she puts down costs her.
+pub const NITORI_BLOCK_FE: u32 = 100;
+/// The most she draws from the battery in her slot each time she charges (every two seconds).
+pub const NITORI_CHARGE: u32 = 4_000;
+
+/// Each Nitori's power while the game runs: the api crate loads it, saves it and charges it from
+/// her battery; her goal spends it.
+pub static ENERGY: LazyLock<Mutex<HashMap<u32, u32>>> = LazyLock::new(Default::default);
+
+pub fn energy(id: u32) -> Option<u32> {
+    ENERGY.lock().ok()?.get(&id).copied()
+}
+
+pub fn set_energy(id: u32, fe: u32) {
+    if let Ok(mut e) = ENERGY.lock() {
+        e.insert(id, fe.min(NITORI_FE));
+    }
+}
+
+/// Takes `fe` of Nitori's power: whether she had it.
+pub fn spend_energy(id: u32, fe: u32) -> bool {
+    let Ok(mut e) = ENERGY.lock() else { return false };
+    match e.get_mut(&id) {
+        Some(have) if *have >= fe => {
+            *have -= fe;
+            true
+        }
+        _ => false,
+    }
+}
+
+/// One block of a placement for Nitori to build: where, and its state as `/setblock` reads it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BuildJob {
+    pub at: [i32; 3],
+    pub state: String,
+}
+
+/// Each Nitori's blocks to build, lowest first, as her owner's client last read them from their
+/// Horizonmatica placement.
+pub static BUILD_JOBS: LazyLock<Mutex<HashMap<u32, Vec<BuildJob>>>> = LazyLock::new(Default::default);
+
+pub fn set_jobs(id: u32, jobs: Vec<BuildJob>) {
+    if let Ok(mut j) = BUILD_JOBS.lock() {
+        j.insert(id, jobs);
+    }
+}
+
+pub fn jobs(id: u32) -> Vec<BuildJob> {
+    BUILD_JOBS.lock().ok().and_then(|j| j.get(&id).cloned()).unwrap_or_default()
+}
+
+/// A block she put down, off her list until her owner's client sends it again.
+pub fn job_done(id: u32, at: [i32; 3]) {
+    if let Ok(mut j) = BUILD_JOBS.lock()
+        && let Some(list) = j.get_mut(&id)
+    {
+        list.retain(|job| job.at != at);
+    }
+}
+
+/// `minecraft:oak_stairs[facing=east,half=bottom]`: its block and its properties.
+pub fn split_state(text: &str) -> Option<(&str, Vec<(&str, &str)>)> {
+    let (name, props) = match text.split_once('[') {
+        Some((name, rest)) => (name, rest.strip_suffix(']')?),
+        None => (text, ""),
+    };
+    let props = props
+        .split(',')
+        .filter(|p| !p.is_empty())
+        .map(|p| p.split_once('='))
+        .collect::<Option<Vec<_>>>()?;
+    (!name.is_empty()).then_some((name, props))
+}
+
+#[cfg(test)]
+mod nitori_tests {
+    use super::*;
+
+    #[test]
+    fn a_state_splits_into_its_block_and_properties() {
+        assert_eq!(split_state("minecraft:stone"), Some(("minecraft:stone", vec![])));
+        assert_eq!(
+            split_state("minecraft:oak_stairs[facing=east,half=bottom]"),
+            Some(("minecraft:oak_stairs", vec![("facing", "east"), ("half", "bottom")]))
+        );
+        assert_eq!(split_state("minecraft:oak_stairs[facing]"), None);
+        assert_eq!(split_state("[a=b]"), None);
+    }
+
+    #[test]
+    fn nitori_spends_only_the_power_she_has() {
+        set_energy(7_000_001, 150);
+        assert!(spend_energy(7_000_001, NITORI_BLOCK_FE));
+        assert!(!spend_energy(7_000_001, NITORI_BLOCK_FE));
+        assert_eq!(energy(7_000_001), Some(50));
+        set_energy(7_000_001, 1_000_000);
+        assert_eq!(energy(7_000_001), Some(NITORI_FE));
+        assert!(wears_nothing(NITORI) && wears_nothing(JOON) && !wears_nothing(EIRIN));
+    }
+}
 
 #[cfg(test)]
 mod tree_tests {

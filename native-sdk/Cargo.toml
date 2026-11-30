@@ -1,8 +1,9 @@
 [package]
 name = "mod-alice_dolls_native"
-version = "0.46.0+sdk.1"
+version = "0.47.0+sdk.1"
 edition = "2024"
 publish = false
 
 [dependencies]
 horizon-mod-api = { path = ".horizon/sdk/api/crates/horizon-mod-api" }
+flate2 = "=1.1.10"

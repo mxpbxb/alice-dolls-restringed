@@ -239,6 +239,10 @@ fn is_joon(host: &dyn Host, id: u32) -> bool {
     doll_of(host, id).is_some_and(|doll| doll.name == goals::JOON)
 }
 
+fn is_nitori(host: &dyn Host, id: u32) -> bool {
+    doll_of(host, id).is_some_and(|doll| doll.name == goals::NITORI)
+}
+
 fn is_moscow(host: &dyn Host, id: u32) -> bool {
     doll_of(host, id).is_some_and(|doll| doll.name == goals::MOSCOW)
 }
@@ -277,6 +281,10 @@ impl DollInventory {
             return host.max_stack_size(resource.item()).unwrap_or(64);
         }
         if index >= BAUBLES {
+            // Nitori's first bauble cell is her battery slot: any one item, which she draws power from.
+            if index == BAUBLES + crate::NITORI_BATTERY && is_nitori(host, self.0.id()) {
+                return 1;
+            }
             return u32::from(index < FILLER && goals::is_bauble(&item));
         }
         let total = data.items.len();
@@ -284,7 +292,7 @@ impl DollInventory {
             return 0;
         }
         // Joon wears nothing: all her slots are storage.
-        if total > goals::ARMOUR_SLOTS && !is_joon(host, self.0.id()) {
+        if total > goals::ARMOUR_SLOTS && !doll_of(host, self.0.id()).is_some_and(|doll| goals::wears_nothing(doll.name)) {
             if let Some(part) = (0..goals::ARMOUR_SLOTS).find(|&part| index == goals::armour_slot(total, part)) {
                 return u32::from(goals::armour_part(&item) == Some(part));
             }

@@ -22,6 +22,14 @@ pub const JOON: &str = "alice_dolls_native:joon";
 /// From a client: what was done on Joon's screen (`JoonAct`).
 pub const JOON_ACT: &str = "alice_dolls_native:joon_act";
 
+/// To a Nitori's owner, every two seconds: she is out, in that dimension, there.
+pub const NITORI_AT: &str = "alice_dolls_native:nitori_at";
+/// From her owner's client: the blocks of their Horizonmatica placement round her still to build.
+pub const NITORI_JOBS: &str = "alice_dolls_native:nitori_jobs";
+/// The most blocks one message carries, and the bytes they may take.
+pub const MAX_JOBS: usize = 256;
+const MAX_JOB_BYTES: usize = 24_000;
+
 /// The most shots and beams one message carries: a message holds 30 000 bytes.
 pub const MAX_SHOTS: usize = 400;
 pub const MAX_BEAMS: usize = 64;
@@ -477,9 +485,74 @@ pub fn decode_big_click(data: &[u8]) -> Option<(usize, bool, bool)> {
     (r.0.is_empty() && flags < 4).then_some((slot, flags & 1 != 0, flags & 2 != 0))
 }
 
+/// Nitori `id`, in `dimension` at `at`.
+pub fn encode_nitori_at(id: u32, dimension: &str, at: [f64; 3]) -> Vec<u8> {
+    let mut w = Writer(Vec::new());
+    w.u32(id);
+    w.str(dimension);
+    w.vec3(at);
+    w.0
+}
+
+pub fn decode_nitori_at(data: &[u8]) -> Option<(u32, String, [f64; 3])> {
+    let mut r = Reader(data);
+    let at = (r.u32()?, r.str()?, r.vec3()?);
+    r.0.is_empty().then_some(at)
+}
+
+/// Nitori `id`'s blocks to build: as many as fit in a message, in their order.
+pub fn encode_jobs(id: u32, jobs: &[([i32; 3], String)]) -> Vec<u8> {
+    let mut size = 0;
+    let n = jobs
+        .iter()
+        .take(MAX_JOBS)
+        .take_while(|(_, state)| {
+            size += 14 + state.len().min(1024);
+            size <= MAX_JOB_BYTES
+        })
+        .count();
+    let mut w = Writer(Vec::new());
+    w.u32(id);
+    w.u16(n);
+    for (at, state) in &jobs[..n] {
+        for c in at {
+            w.u32(*c as u32);
+        }
+        w.str(state);
+    }
+    w.0
+}
+
+pub fn decode_jobs(data: &[u8]) -> Option<(u32, Vec<([i32; 3], String)>)> {
+    let mut r = Reader(data);
+    let id = r.u32()?;
+    let n = r.count(MAX_JOBS)?;
+    let mut jobs = Vec::with_capacity(n);
+    for _ in 0..n {
+        let at = [r.u32()? as i32, r.u32()? as i32, r.u32()? as i32];
+        jobs.push((at, r.str()?));
+    }
+    r.0.is_empty().then_some((id, jobs))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nitoris_blocks_reach_the_server_as_they_were() {
+        let jobs: Vec<([i32; 3], String)> = (0..300)
+            .map(|i| ([i, -64 + i, -i], format!("minecraft:oak_stairs[facing=east,half=bottom,shape=straight,waterlogged=false]#{i}")))
+            .collect();
+        let bytes = encode_jobs(9, &jobs);
+        assert!(bytes.len() <= 30_000);
+        let (id, back) = decode_jobs(&bytes).unwrap();
+        assert_eq!(id, 9);
+        assert!(!back.is_empty() && back.len() <= MAX_JOBS);
+        assert_eq!(back[..], jobs[..back.len()]);
+        assert_eq!(decode_nitori_at(&encode_nitori_at(3, "minecraft:the_nether", [1.5, 64.0, -2.25])), Some((3, "minecraft:the_nether".into(), [1.5, 64.0, -2.25])));
+        assert_eq!(decode_jobs(&bytes[..bytes.len() - 1]), None);
+    }
 
     #[test]
     fn what_the_dolls_show_reaches_a_client_as_it_was() {
