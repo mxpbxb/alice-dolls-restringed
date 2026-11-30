@@ -2859,7 +2859,7 @@ impl Farmer {
         let eye = eye_block(m);
         let r = FARM_RANGE;
         let mut growing: Vec<([i32; 3], u32, u32, i32)> = Vec::new();
-        for dy in -r..=r {
+        for dy in -FARM_HEIGHT..=FARM_HEIGHT {
             for dx in -r..=r {
                 for dz in -r..=r {
                     let d = [dx, dy, dz];
@@ -2930,7 +2930,7 @@ impl Farmer {
         self.fill_farmland(m, cx);
         let w = cx.w;
         let [x, y, z] = eye_block(m);
-        for j in 0..FARM_RANGE {
+        for j in 0..FARM_HEIGHT {
             let p = [x, y - j, z];
             let name = name_at(w, p);
             if !matches!(&*name, "minecraft:dirt" | "minecraft:grass_block") {
@@ -2956,7 +2956,7 @@ impl Farmer {
                 break;
             }
         }
-        for j in 0..FARM_RANGE {
+        for j in 0..FARM_HEIGHT {
             let p = [x, y - j, z];
             let above = add(p, [0, 1, 0]);
             if &*name_at(w, p) != "minecraft:farmland" || !is_air(&name_at(w, above)) {
@@ -3006,7 +3006,7 @@ impl Goal for Farmer {
         let eye = eye_block(m);
         let r = FARM_RANGE;
         let mut best: Option<([i32; 3], &'static str, i32)> = None;
-        for dy in -r..=r {
+        for dy in -FARM_HEIGHT..=FARM_HEIGHT {
             for dx in -r..=r {
                 for dz in -r..=r {
                     let d = [dx, dy, dz];

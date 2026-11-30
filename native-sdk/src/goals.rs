@@ -1125,8 +1125,11 @@ pub fn bake_bread(items: &mut [Option<ItemStack>]) -> u32 {
     loaves
 }
 
-/// `farmRange`: how far, in steps along the axes, Yuuka farms.
-pub const FARM_RANGE: i32 = 5;
+/// How far, in steps along the axes, Yuuka farms (the original `farmRange` was 5).
+pub const FARM_RANGE: i32 = 8;
+
+/// How far above and below her eyes Yuuka looks for crops, and how deep under her she tills.
+pub const FARM_HEIGHT: i32 = 5;
 
 /// The crops Yuuka plants: the crop, the seed it grows from, and the age it is ripe at.
 pub const CROPS: [(&str, &str, &str); 4] = [
