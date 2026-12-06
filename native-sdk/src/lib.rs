@@ -5419,9 +5419,9 @@ impl Hooks for Mod {
             let amplifier = u8::try_from(ayas * 2 - 1).unwrap_or(u8::MAX).min(AYA_SPEED_MAX);
             add_riding_effect(host, data.owner, "minecraft:speed", i32::from(amplifier));
         }
-        // Eirin on her owner's head: Regeneration while she rides.
+        // Eirin on her owner's head: Regeneration II while she rides.
         if riding_name == Some(goals::EIRIN) && due_now {
-            add_riding_effect(host, data.owner, "minecraft:regeneration", 0);
+            add_riding_effect(host, data.owner, "minecraft:regeneration", 1);
         }
         if riding_name == Some(goals::PATCHOULI) && due_now {
             add_riding_effect(host, data.owner, "minecraft:slowness", 0);
