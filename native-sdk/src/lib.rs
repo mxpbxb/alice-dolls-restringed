@@ -177,7 +177,8 @@ static DOLLS: [Doll; 23] = [
         item: "alice_dolls:wakasagi_doll",
         sprite: "alice_dolls:entity/wakasagi",
         held: "minecraft:fishing_rod",
-        slots: EXTRA_SLOTS,
+        // Twice the others': a fisher's catch fills a row fast.
+        slots: 2 * EXTRA_SLOTS,
         look: model::Look::Boxes(&model::WAKASAGI),
     },
     Doll {
