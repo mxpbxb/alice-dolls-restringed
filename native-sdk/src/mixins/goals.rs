@@ -4569,6 +4569,10 @@ fn catch(m: &mut Mob, luck: u32) -> &'static str {
     let luck = luck.min(3) as i32;
     let junk = 10 - 2 * luck;
     let treasure = 5 + 2 * luck;
+    // Now and then she brings up an ink sac, one catch in twenty, whatever her luck.
+    if m.random.next_int_bound(20).unwrap_or(1) == 0 {
+        return "minecraft:ink_sac";
+    }
     let roll = m.random.next_int_bound(100).unwrap_or(0);
     if roll < 100 - junk - treasure {
         let mut n = m.random.next_int_bound(100).unwrap_or(0);
