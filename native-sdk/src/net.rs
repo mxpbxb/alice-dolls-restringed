@@ -25,6 +25,7 @@ pub const JOON_ACT: &str = "alice_dolls_native:joon_act";
 /// To a Nitori's owner, every two seconds: she is out, in that dimension, there.
 pub const NITORI_AT: &str = "alice_dolls_native:nitori_at";
 /// From her owner's client: the blocks of their Horizonmatica placement round her still to build.
+pub const NITORI_FE: &str = "alice_dolls_native:nitori_fe";
 pub const NITORI_JOBS: &str = "alice_dolls_native:nitori_jobs";
 /// The most blocks one message carries, and the bytes they may take.
 pub const MAX_JOBS: usize = 256;
@@ -483,6 +484,20 @@ pub fn decode_big_click(data: &[u8]) -> Option<(usize, bool, bool)> {
     let slot = r.u16()?;
     let flags = r.u8()?;
     (r.0.is_empty() && flags < 4).then_some((slot, flags & 1 != 0, flags & 2 != 0))
+}
+
+/// Nitori's power and the most she holds, for her screen.
+pub fn encode_nitori_fe(fe: u32, max: u32) -> Vec<u8> {
+    let mut w = Writer(Vec::new());
+    w.u32(fe);
+    w.u32(max);
+    w.0
+}
+
+pub fn decode_nitori_fe(data: &[u8]) -> Option<(u32, u32)> {
+    let mut r = Reader(data);
+    let v = (r.u32()?, r.u32()?);
+    r.0.is_empty().then_some(v)
 }
 
 /// Nitori `id`, in `dimension` at `at`.

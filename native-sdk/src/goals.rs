@@ -1638,6 +1638,12 @@ pub fn wears(id: u32, item: &str) -> bool {
 
 /// Which bauble cell, of the grid starting at menu slot `at`, menu slot `i` is: Some(Some(n)) for
 /// the grid's `n`th, Some(None) for the filler around it, None outside its three rows.
+/// Where bauble `slot` is in the 27-cell grid under a doll's row: the inverse of [`bauble_cell`].
+pub fn bauble_slot_cell(slot: usize) -> usize {
+    let cols = BAUBLE_COLS.len();
+    (slot / cols) * 9 + BAUBLE_COLS.start + slot % cols
+}
+
 pub fn bauble_cell(i: usize, at: usize) -> Option<Option<usize>> {
     if i < at || i >= at + BAUBLE_CELLS {
         return None;
@@ -1845,8 +1851,9 @@ pub fn wears_nothing(name: &str) -> bool {
     name == JOON || name == NITORI
 }
 
-/// What Nitori's battery holds, in FE.
-pub const NITORI_FE: u32 = 40_000;
+/// What Nitori holds in herself, in FE: a little, for a hundred blocks; the battery in her
+/// battery slot, or a Doll Charger she stands on, tops it up.
+pub const NITORI_FE: u32 = 10_000;
 /// What one block she puts down costs her.
 pub const NITORI_BLOCK_FE: u32 = 100;
 /// The most she draws from the battery in her slot each time she charges (every two seconds).
@@ -1925,6 +1932,14 @@ pub fn split_state(text: &str) -> Option<(&str, Vec<(&str, &str)>)> {
 #[cfg(test)]
 mod nitori_tests {
     use super::*;
+
+    #[test]
+    fn nitori_battery_cell_is_the_grid_s_last() {
+        for slot in 0..BAUBLE_SLOTS {
+            assert_eq!(bauble_cell(bauble_slot_cell(slot), 0), Some(Some(slot)));
+        }
+        assert_eq!(bauble_slot_cell(BAUBLE_SLOTS - 1), 23);
+    }
 
     #[test]
     fn a_state_splits_into_its_block_and_properties() {

@@ -261,8 +261,20 @@ static DOLLS: [Doll; 23] = [
     },
 ];
 
-/// Nitori's battery slot: the first cell of her bauble grid.
-pub(crate) const NITORI_BATTERY: usize = 0;
+/// Nitori's battery slot: the last cell of her bauble grid (the first, before 0.47.5: a battery
+/// left there moves over).
+pub(crate) const NITORI_BATTERY: usize = goals::BAUBLE_SLOTS - 1;
+
+/// The Kappa Tech Doll Charger: Nitori draws power from one she stands on, and goes home to one
+/// beside her anchor.
+const DOLL_CHARGER: &str = "kappa_tech:doll_charger";
+
+/// What Nitori has on her screen: her power and the most she holds, for her owner's client.
+static NITORI_SHOWN: LazyLock<Mutex<HashMap<u128, (u32, u32)>>> = LazyLock::new(Default::default);
+/// What her owner's client was told last.
+static NITORI_SENT: LazyLock<Mutex<HashMap<u128, (u32, u32)>>> = LazyLock::new(Default::default);
+/// The client's: her power on the Nitori screen open now.
+static CLIENT_NITORI_FE: Mutex<Option<(u32, u32)>> = Mutex::new(None);
 
 fn doll_named(name: &str) -> Option<&'static Doll> {
     DOLLS.iter().find(|d| d.name == name)
@@ -2718,7 +2730,20 @@ impl Mod {
         // A lever or any redstone signal on it switches it off.
         let anchor = anchor.filter(|&p| level.best_neighbor_signal(host, p).is_some_and(|signal| signal == 0) && d2(p) <= ANCHOR_RANGE * ANCHOR_RANGE);
         let patrol = data.enabled && data.mode == goals::PATROL;
-        goals::set_anchor(id, anchor.filter(|_| patrol).map(|p| (p, f64::from(radius_of(p)))));
+        let nitori = doll_of(host, id).is_some_and(|d| d.name == goals::NITORI);
+        // Nitori's home is a Doll Charger beside her anchor, where there is one: she stands on it.
+        let home = |host: &mut dyn ServerHost, p: [i32; 3]| {
+            if !nitori {
+                return p;
+            }
+            CHEST_SIDES[1..]
+                .iter()
+                .map(|(o, _)| [p[0] + o[0], p[1] + o[1], p[2] + o[2]])
+                .find(|q| level.block(host, *q).map(|k| k.id(host)).as_deref() == Some(DOLL_CHARGER))
+                .unwrap_or(p)
+        };
+        let homed = anchor.filter(|_| patrol).map(|p| (home(host, p), f64::from(radius_of(p))));
+        goals::set_anchor(id, homed);
         let Some(anchor) = anchor else { return };
         let mut items = goals::inventory(id).unwrap_or_else(|| data.items.clone());
         let n = items.len();
@@ -2737,6 +2762,19 @@ impl Mod {
             })
             .collect();
         if chests.is_empty() {
+            return;
+        }
+        if nitori {
+            // Nitori takes what she builds with out of the chest, instead of emptying into it.
+            if nitori_pull(host, level, &chests, id, &mut items) {
+                say(host, id, data, 3, "Took what I build with from the chest");
+                goals::put_inventory(id, items.clone());
+                data.items = items;
+                if let Some(doll) = doll_of(host, id) {
+                    remember(id, doll, data);
+                }
+                let _ = DOLL.set(host, Holder::Entity(id), data.clone());
+            }
             return;
         }
         let mut moved = 0;
@@ -3697,7 +3735,7 @@ impl Mod {
         OUTLINES_LOGGED.store(false, std::sync::atomic::Ordering::Relaxed);
         if name == goals::NITORI {
             let fe = goals::energy(id).unwrap_or(data.energy);
-            host.action_bar(player, Text::literal(format!("Nitori: {fe} / {} FE · the first cell of the 3x3 below is her battery slot", goals::NITORI_FE)));
+            host.action_bar(player, Text::literal(format!("Nitori: {fe} / {} FE · the last cell of the 3x3 below is her battery slot", goals::NITORI_FE)));
         } else if size > goals::ARMOUR_SLOTS + 1 && !joon {
             host.action_bar(player, Text::literal("Last 4 slots: armour (helmet last) · the one before: shield · the 3x3 below: baubles"));
         }
@@ -3815,6 +3853,56 @@ fn update_drop(host: &mut dyn ServerHost, id: u32, stack: ItemStack) -> bool {
     let Some(item) = host.item_entity(entity) else { return false };
     let Some(stack) = stack.to_game(host) else { return false };
     item.set_stack(host, stack) == Ok(true)
+}
+
+/// The blocks Nitori has to build with that she carries fewer than a stack of: taken out of the
+/// chests beside her anchor into her inventory. Whether she took any.
+fn nitori_pull(host: &mut dyn ServerHost, level: mod_api::LevelRef, chests: &[([i32; 3], Direction)], id: u32, items: &mut [Option<ItemStack>]) -> bool {
+    use mod_api::{HostTransaction, ITEMS};
+    let mut wanted: Vec<String> = Vec::new();
+    for job in goals::jobs(id) {
+        let block = job.state.split('[').next().unwrap_or(&job.state).to_owned();
+        if !wanted.contains(&block) {
+            wanted.push(block);
+        }
+    }
+    let mut took = false;
+    for item in wanted {
+        let max = max_stack_size(host, &item).unwrap_or(64);
+        let have: u32 = items.iter().flatten().filter(|s| s.item == item).map(|s| s.count).sum();
+        let mut want = max.saturating_sub(have);
+        for (pos, face) in chests {
+            if want == 0 {
+                break;
+            }
+            let Some(from) = level.capability(host, &ITEMS, *pos, Some(*face)) else { continue };
+            for index in 0..from.size(host) {
+                if want == 0 {
+                    break;
+                }
+                let Some(resource) = from.resource(host, index) else { continue };
+                if resource.item().id(host) != item {
+                    continue;
+                }
+                // Room in her inventory: a stack of it with space, else an empty slot.
+                let slot = items.iter().position(|s| s.as_ref().is_some_and(|s| s.item == item && s.count < max))
+                    .or_else(|| items.iter().position(Option::is_none));
+                let Some(slot) = slot else { return took };
+                let room = items[slot].as_ref().map_or(max, |s| max - s.count).min(want);
+                let came = host.transaction(|host, tx| Ok::<_, ()>(from.extract(host, tx, index, &resource, room))).unwrap_or(0);
+                if came == 0 {
+                    continue;
+                }
+                match &mut items[slot] {
+                    Some(s) => s.count += came,
+                    empty => *empty = Some(ItemStack::new(&item, came)),
+                }
+                want -= came.min(want);
+                took = true;
+            }
+        }
+    }
+    took
 }
 
 fn deposit(
@@ -4100,6 +4188,32 @@ impl Mod {
         let Some(entity) = host.entity(id) else { return };
         let mut fe = goals::energy(id).unwrap_or(data.energy).min(goals::NITORI_FE);
         let mut changed = false;
+        // A battery in her old battery cell (the first) moves to the new one (the last).
+        if data.baubles.len() > NITORI_BATTERY
+            && data.baubles[NITORI_BATTERY].is_none()
+            && data.baubles[0].as_ref().is_some_and(|s| !goals::is_bauble(&s.item))
+        {
+            data.baubles[NITORI_BATTERY] = data.baubles[0].take();
+            changed = true;
+        }
+        // A Doll Charger she stands on (or in: it's a pad) charges her first.
+        if fe < goals::NITORI_FE
+            && let (Some(at), Some(level)) = (entity.position(host), entity.level(host))
+        {
+            let feet = [at[0].floor() as i32, at[1].floor() as i32, at[2].floor() as i32];
+            for pos in [feet, [feet[0], feet[1] - 1, feet[2]]] {
+                if level.block(host, pos).map(|k| k.id(host)).as_deref() != Some(DOLL_CHARGER) {
+                    continue;
+                }
+                let want = (goals::NITORI_FE - fe).min(goals::NITORI_CHARGE);
+                if let Some(energy) = level.capability(host, &mod_api::ENERGY, pos, Some(Direction::Up)) {
+                    use mod_api::HostTransaction;
+                    let got = host.transaction(|host, tx| Ok::<_, ()>(energy.extract(host, tx, want))).unwrap_or(0);
+                    fe += got.min(want);
+                }
+                break;
+            }
+        }
         if fe < goals::NITORI_FE
             && let Some(battery) = data.baubles.get(NITORI_BATTERY).cloned().flatten()
         {
@@ -4117,6 +4231,11 @@ impl Mod {
             }
         }
         goals::set_energy(id, fe);
+        if let Some(owner) = OPEN.lock().ok().and_then(|o| o.iter().find(|(_, (d, _))| *d == id).map(|(p, _)| *p))
+            && let Ok(mut shown) = NITORI_SHOWN.lock()
+        {
+            shown.insert(owner, (fe, goals::NITORI_FE));
+        }
         if fe != data.energy {
             data.energy = fe;
             changed = true;
@@ -4165,6 +4284,11 @@ fn receive_doll_packet(channel: &str, data: &[u8]) {
         }
         net::JOON => joon_ui::receive(data),
         net::NITORI_AT => nitori::receive_at(data),
+        net::NITORI_FE => {
+            if let Ok(mut c) = CLIENT_NITORI_FE.lock() {
+                *c = net::decode_nitori_fe(data);
+            }
+        }
         net::PHOTO => {
             if let Some((eye, yaw, pitch)) = net::decode_photo(data)
                 && let Ok(mut p) = CLIENT_PHOTOS.lock()
@@ -4379,6 +4503,7 @@ impl Hooks for Mod {
         payloads.optional().play_to_server(mod_api::PayloadId(net::JOON_ACT.into()), std::sync::Arc::new(DollPacket(net::JOON_ACT)));
         // Nitori's building: optional both ways, so a client without it still joins.
         payloads.optional().play_to_client(mod_api::PayloadId(net::NITORI_AT.into()), Some(std::sync::Arc::new(DollPacket(net::NITORI_AT))));
+        payloads.optional().play_to_client(mod_api::PayloadId(net::NITORI_FE.into()), Some(std::sync::Arc::new(DollPacket(net::NITORI_FE))));
         payloads.optional().play_to_server(mod_api::PayloadId(net::NITORI_JOBS.into()), std::sync::Arc::new(DollPacket(net::NITORI_JOBS)));
     }
 
@@ -4530,7 +4655,11 @@ impl Hooks for Mod {
                 event.draw.gui_draw_item_with(&stack, [sx, sy], Some(&short_count(*count)));
             }
         }
-        if size <= goals::ARMOUR_SLOTS || name.starts_with(goals::JOON) || name.starts_with(goals::NITORI) {
+        if name.starts_with(goals::NITORI) {
+            nitori_screen(event, view, CLIENT_NITORI_FE.lock().ok().and_then(|c| *c));
+            return;
+        }
+        if size <= goals::ARMOUR_SLOTS || name.starts_with(goals::JOON) {
             return;
         }
         let first = !OUTLINES_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed);
@@ -5046,6 +5175,20 @@ impl Hooks for Mod {
         }
         for (player, bytes) in sends {
             let _ = send_doll_packet(host, player, net::MENU, &bytes);
+        }
+        // Nitori's power, to her owner's client while her screen is open.
+        let shown: Vec<(u128, (u32, u32))> = NITORI_SHOWN.lock().map(|s| s.iter().map(|(p, v)| (*p, *v)).collect()).unwrap_or_default();
+        for (player, fe) in shown {
+            if !OPEN.lock().is_ok_and(|o| o.contains_key(&player)) {
+                NITORI_SHOWN.lock().ok().map(|mut s| s.remove(&player));
+                NITORI_SENT.lock().ok().map(|mut s| s.remove(&player));
+                continue;
+            }
+            if NITORI_SENT.lock().is_ok_and(|s| s.get(&player) == Some(&fe)) {
+                continue;
+            }
+            NITORI_SENT.lock().ok().map(|mut s| s.insert(player, fe));
+            let _ = send_doll_packet(host, player, net::NITORI_FE, &net::encode_nitori_fe(fe.0, fe.1));
         }
         // Aya's photos: taken on her owner's own screen.
         for photo in goals::take_photos() {
@@ -6598,5 +6741,37 @@ mod tests {
         assert_eq!(goals::bloom_age(0, 7, 3), 5);
         assert_eq!(goals::bloom_age(6, 7, 3), 7);
         assert_eq!(goals::bloom_age(0, 3, 9), 3);
+    }
+}
+
+/// Nitori's screen: a power bar beside it, as Mekanism's machines have, with her FE under the
+/// mouse, and her battery slot marked.
+fn nitori_screen(event: &mut ScreenRenderPostEvent<'_>, view: usize, fe: Option<(u32, u32)>) {
+    let [x, y, w, _] = event.screen.rect;
+    let draw = &mut *event.draw;
+    // Her battery slot: the last cell of the bauble grid under her row, edged in power green.
+    let cell = goals::bauble_slot_cell(NITORI_BATTERY);
+    let i = view + cell;
+    let (sx, sy) = (x + 8.0 + 18.0 * (i % 9) as f32, y + 18.0 + 18.0 * (i / 9) as f32);
+    for r in [[sx - 1.0, sy - 1.0, 18.0, 1.0], [sx - 1.0, sy + 16.0, 18.0, 1.0], [sx - 1.0, sy, 1.0, 16.0], [sx + 16.0, sy, 1.0, 16.0]] {
+        draw.fill(r, 0xFF3B_FB98);
+    }
+    let Some((have, max)) = fe else { return };
+    // The bar: a frame, dark inside, green from the bottom.
+    let (bx, by, bw, bh) = (x + w + 2.0, y + 4.0, 8.0, 60.0);
+    draw.fill([bx - 1.0, by - 1.0, bw + 2.0, bh + 2.0], 0xFF37_3737);
+    draw.fill([bx, by, bw, bh], 0xFF10_1810);
+    let h = (bh * have.min(max) as f32 / max.max(1) as f32).round();
+    if h > 0.0 {
+        draw.fill([bx, by + bh - h, bw, h], 0xFF36_E38A);
+        draw.fill([bx + 1.0, by + bh - h, 2.0, h], 0xFF7F_F5B8);
+    }
+    draw.text("FE", [bx - 1.0, by + bh + 3.0], 0xFF36_E38A, true);
+    let [mx, my] = event.screen.mouse;
+    if mx >= bx - 1.0 && mx <= bx + bw + 1.0 && my >= by - 1.0 && my <= by + bh + 1.0 {
+        let line = format!("Nitori: {have} / {max} FE");
+        let tw = draw.text_width(&line);
+        draw.fill([mx + 8.0, my - 14.0, tw + 6.0, 12.0], 0xF010_0010);
+        draw.text(&line, [mx + 11.0, my - 12.0], 0xFFFF_FFFF, true);
     }
 }
