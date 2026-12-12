@@ -1698,6 +1698,9 @@ fn goliath_in_sight(host: &mut dyn ServerHost, player: &PlayerView) -> Option<u3
 /// Inventories asked for with a chest, to open on the next tick: a menu can't be opened while the
 /// server is in the middle of the player's own click (single player is an integrated server too).
 static PENDING: Mutex<Vec<(u128, u32)>> = Mutex::new(Vec::new());
+/// Dolls placed in creative: (player, hand, the doll item). In creative nothing is taken, so if
+/// the hand no longer holds that doll a tick later, it is given back.
+static CREATIVE_PLACED: Mutex<Vec<(u128, mod_api::Hand, ItemStack)>> = Mutex::new(Vec::new());
 
 /// The bauble items in a doll's grid, by name.
 fn worn_names(baubles: &[Option<ItemStack>]) -> Vec<std::sync::Arc<str>> {
@@ -4004,6 +4007,11 @@ impl Mod {
         tell_state(id, &data);
         goals::put_inventory(id, data.items.clone());
         let _ = DOLL.set(host, Holder::Entity(id), data);
+        if !survival && let Ok(mut placed) = CREATIVE_PLACED.lock() {
+            let mut one = taken.clone();
+            one.count = 1;
+            placed.push((player.uuid, event.hand, one));
+        }
         let text = format!("{} : Activation successful!", doll.name);
         host.action_bar(player.uuid, Text::literal(text));
         Flow::Cancel
@@ -4926,6 +4934,17 @@ impl Hooks for Mod {
             return;
         }
         let players = host.server_players();
+        let placed: Vec<(u128, mod_api::Hand, ItemStack)> = CREATIVE_PLACED.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
+        for (uuid, hand, doll) in placed {
+            let Some(view) = players.iter().find(|p| p.uuid == uuid && p.game_mode == 1) else { continue };
+            let held = mod_api::ItemPlace::PlayerHand { player: uuid, hand }
+                .stack(host)
+                .and_then(|s| ItemStack::from_game(host, &s));
+            if held.is_some_and(|h| h.item == doll.item && h.count > 0) {
+                continue;
+            }
+            give_or_drop(host, &view.clone(), vec![doll]);
+        }
         if let Ok(mut last) = LAST_AT.lock() {
             let seen: Vec<(u128, goals::OwnerSeen)> = players
                 .iter()

@@ -508,8 +508,8 @@ fn tick_doll(m: &mut Mob, w: &MobWorld) {
     if !fights(kind) && !peaceful {
         ai.goals.add(0, DollAttack { defend_only: true, ..DollAttack::default() });
     }
-    // Yukari doesn't go for dropped items either.
-    if kind != Kind::Russia && !peaceful {
+    // Yukari doesn't go for dropped items either, nor Nitori: she builds from what she is given.
+    if kind != Kind::Russia && kind != Kind::Nitori && !peaceful {
         ai.goals.add(5, CollectItem::default());
     }
     ai.goals.add(4, MoscowFollow { recalculate_in: 0 });
