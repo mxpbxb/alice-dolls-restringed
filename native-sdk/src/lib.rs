@@ -938,6 +938,84 @@ const ORDER_WAIT: Duration = Duration::from_secs(60);
 /// How long what changes a doll's things waits for it (until it is forgotten, in practice).
 const SAVE_WAIT: Duration = Duration::from_secs(7 * 24 * 3600);
 
+// ---- The bell, and a doll whose chunk isn't loaded ----
+//
+// A doll left behind in an unloaded chunk has no tick to come in. The bell holds the chunk it was
+// last seen in until it does, or for `ORDER_WAIT`. Loaded again it has a new entity id, so it is
+// known by its own (`DollData::tag`).
+
+/// A far doll called by the bell.
+struct Called {
+    by: u128,
+    until: Instant,
+    /// Where it was last seen: the dimension, the block and its chunk, held for it.
+    dimension: String,
+    block: [i32; 3],
+}
+
+static CALLED: LazyLock<Mutex<HashMap<u64, Called>>> = LazyLock::new(Default::default);
+static BELL_TICKETS: std::sync::OnceLock<mod_api::TicketController> = std::sync::OnceLock::new();
+
+/// Holds the chunk of `block` for a called doll, or lets it go.
+fn hold_chunk(host: &mut dyn ServerHost, dimension: &str, block: [i32; 3], on: bool) -> bool {
+    let Some(&controller) = BELL_TICKETS.get() else { return false };
+    let Some(level) = host.level(dimension) else { return false };
+    let Some(chunk) = level.chunk_ref(host, [block[0] >> 4, block[2] >> 4]) else { return false };
+    chunk.set_mod_forced(host, controller, mod_api::TicketOwner::Block(block), on, false)
+}
+
+/// Calls doll `id`, not ticking where it was last seen, to player `by`: whether it can be.
+fn call_far(host: &mut dyn ServerHost, id: u32, by: u128) -> bool {
+    let Some(s) = seen(id) else { return false };
+    let Some(tag) = TAGS.lock().ok().and_then(|t| t.get(&id).copied()) else { return false };
+    let block = block_under(s.at);
+    // Held already (rung twice), it stays held.
+    let _ = hold_chunk(host, &s.dimension, block, true);
+    let old = CALLED.lock().ok().and_then(|mut c| {
+        c.insert(tag, Called { by, until: Instant::now() + ORDER_WAIT, dimension: s.dimension.clone(), block })
+    });
+    if let Some(old) = old.filter(|o| o.block != block || o.dimension != s.dimension) {
+        release(host, &old);
+    }
+    true
+}
+
+/// Lets go of the chunk held for `called`, unless another called doll waits in the same block.
+fn release(host: &mut dyn ServerHost, called: &Called) {
+    let shared = CALLED.lock().is_ok_and(|c| c.values().any(|o| o.block == called.block && o.dimension == called.dimension));
+    if !shared {
+        hold_chunk(host, &called.dimension, called.block, false);
+    }
+}
+
+/// The called dolls that never came: their chunks are let go.
+fn drop_late_calls(host: &mut dyn ServerHost) {
+    let now = Instant::now();
+    let late: Vec<Called> = CALLED
+        .lock()
+        .map(|mut c| {
+            let tags: Vec<u64> = c.iter().filter(|(_, o)| o.until < now).map(|(&t, _)| t).collect();
+            tags.iter().filter_map(|t| c.remove(t)).collect()
+        })
+        .unwrap_or_default();
+    for called in &late {
+        release(host, called);
+    }
+}
+
+/// Doll `id`'s own tick, loaded again: if the bell called it, it goes to the ringer and stands by.
+fn answer_call(host: &mut dyn ServerHost, id: u32, tag: u64) -> bool {
+    let Some(called) = CALLED.lock().ok().and_then(|mut c| c.remove(&tag)) else { return false };
+    release(host, &called);
+    let Some(p) = host.server_players().into_iter().find(|p| p.uuid == called.by) else { return false };
+    // A ringer gone to another dimension since is not followed, as none are called from one.
+    if !teleport_mob(host, &p.dimension, id, p.position) {
+        return false;
+    }
+    stand_by(host, id, &p.dimension, p.position);
+    true
+}
+
 /// Doll `id` stands by where it has been brought: at `at` in `dimension`, its block from now on.
 fn stand_by(host: &mut dyn ServerHost, id: u32, dimension: &str, at: [f64; 3]) {
     let holder = Holder::Entity(id);
@@ -3567,6 +3645,11 @@ impl Mod {
             if seen(id).is_some_and(|s| s.dimension != player.dimension) {
                 continue;
             }
+            // Left behind in a chunk that isn't loaded, it has no next tick: that is loaded for it.
+            if seen(id).is_some_and(|s| s.when.elapsed() >= SEEN_FRESH) && call_far(host, id, player.uuid) {
+                coming += 1;
+                continue;
+            }
             let to = player.dimension.clone();
             self.at_doll(
                 host,
@@ -4543,6 +4626,7 @@ fn handled(result: Flow) -> Option<InteractionResult> {
 impl Hooks for Mod {
     fn register(&self, reg: &mut dyn mod_api::Registrar, _: &mod_api::RegistrationContext) {
         doll_menu::register(reg);
+        let _ = BELL_TICKETS.set(reg.register_ticket_controller("bell", true));
         reg.register_key_mapping(
             mod_api::KeyRegistration::new(BACK_KEY, "key.keyboard.n")
                 .label("key.alice_dolls_native.open_back")
@@ -5141,6 +5225,13 @@ impl Hooks for Mod {
         Flow::Cancel
     }
 
+    /// Chunks the bell held when the server last stopped: nobody waits for those dolls now.
+    fn validate_tickets(&self, _: &mut dyn ServerHost, event: &mut mod_api::ValidateTicketsEvent<'_>) {
+        for (block, _) in event.validation.block_tickets() {
+            event.validation.remove_block_tickets(block);
+        }
+    }
+
     /// At the end of each server tick: where every player is, for the dolls that follow, ride and dig
     /// by their owner; the bell pickers asked for; and each player's client told what the dolls round
     /// them are doing, which only the server knows.
@@ -5148,6 +5239,7 @@ impl Hooks for Mod {
         if !matches!(event.phase, ServerTickPhase::ServerTickEnd { .. }) {
             return;
         }
+        drop_late_calls(host);
         let players = host.server_players();
         let placed: Vec<(u128, mod_api::Hand, ItemStack)> = CREATIVE_PLACED.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
         for (uuid, hand, doll) in placed {
@@ -5669,6 +5761,9 @@ impl Hooks for Mod {
         }
         for old in claim_tag(id, data.tag) {
             debug(host, &format!("tick {id}: the doll known as {old} until it was loaded again"));
+        }
+        if answer_call(host, id, data.tag) {
+            return;
         }
         // What it carries is saved with it every tick: a save that was missed is made up here,
         // before its level goes or the doll is picked up.

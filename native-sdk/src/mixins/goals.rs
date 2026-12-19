@@ -3798,6 +3798,11 @@ impl Goal for Quarry {
     }
     /// Twice a tick: she quarries twice as fast as she digs anywhere else.
     fn tick(&mut self, m: &mut Mob, cx: &mut Cx) {
+        // Called away or put in another mode since: the goal's end comes a tick late, and until then
+        // it would put her back where she was digging.
+        if !in_mode(m, PATROL) {
+            return;
+        }
         self.step(m, cx);
         if self.site.is_some() && self.fetch.back.is_none() {
             self.step(m, cx);
@@ -3984,6 +3989,11 @@ impl Goal for GigaQuarry {
         true
     }
     fn tick(&mut self, m: &mut Mob, cx: &mut Cx) {
+        // Called away or put in another mode since: the goal's end comes a tick late, and until then
+        // it would put her back where she was digging.
+        if !in_mode(m, GIGA) {
+            return;
+        }
         self.step(m, cx);
         if horai_tier(m) == 2 && self.fetch.back.is_none() {
             self.step(m, cx);
@@ -4145,6 +4155,11 @@ impl Goal for SeekOre {
         true
     }
     fn tick(&mut self, m: &mut Mob, cx: &mut Cx) {
+        // Called away or put in another mode since: the goal's end comes a tick late, and until then
+        // it would put her back where she was digging.
+        if !secret(m) {
+            return;
+        }
         let tier = horai_tier(m);
         if self.dig.at.is_none() && self.fetch.tick(m, cx) {
             return;
@@ -4380,6 +4395,11 @@ impl Goal for FetchDrops {
         true
     }
     fn tick(&mut self, m: &mut Mob, cx: &mut Cx) {
+        // Called away or put in another mode since: the goal's end comes a tick late, and until then
+        // it would put her back where she was digging.
+        if !Self::allowed(m) {
+            return;
+        }
         self.fetch.tick(m, cx);
     }
     fn box_clone(&self) -> Box<dyn Goal> {
