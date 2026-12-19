@@ -343,6 +343,8 @@ struct DollData {
     trades: Vec<joon::Trade>,
     /// On standby, the block it keeps to: where it was when it was put on standby.
     standby_at: Option<[i32; 3]>,
+    /// The dimension that block is in.
+    standby_in: Option<String>,
     /// Nitori's power, in FE.
     energy: u32,
 }
@@ -366,6 +368,7 @@ impl Default for DollData {
             tag: 0,
             trades: Vec::new(),
             standby_at: None,
+            standby_in: None,
             energy: 0,
         }
     }
@@ -416,6 +419,9 @@ fn encode(data: &DollData) -> Result<Compound, AttachmentError> {
     }
     if let Some(s) = data.standby_at {
         tag.insert("standby_at".into(), Tag::IntArray(s.to_vec()));
+    }
+    if let Some(d) = &data.standby_in {
+        tag.insert("standby_in".into(), Tag::String(d.as_str().into()));
     }
     if data.energy > 0 {
         tag.insert("energy".into(), Tag::Int(data.energy.min(i32::MAX as u32) as i32));
@@ -485,6 +491,10 @@ fn decode(tag: &Compound) -> Result<DollData, AttachmentError> {
         trades: joon::decode_trades(tag.get(&"Trades".into())),
         standby_at: match tag.get(&"standby_at".into()) {
             Some(Tag::IntArray(v)) if v.len() == 3 => Some([v[0], v[1], v[2]]),
+            _ => None,
+        },
+        standby_in: match tag.get(&"standby_in".into()) {
+            Some(Tag::String(s)) => s.to_string().ok(),
             _ => None,
         },
         energy: match tag.get(&"energy".into()) {
@@ -757,18 +767,16 @@ fn dress(host: &mut dyn ServerHost, id: u32, doll: &Doll, items: &[Option<ItemSt
     DRESSED.lock().ok().map(|mut d| d.insert(id, (health.to_bits(), want)));
 }
 
-/// The block a doll in `mode` at `at` keeps to, having kept to `kept`: on standby the one it was on
-/// when it was put on standby, or the one it is on now when it was put somewhere else since (placed
-/// again, rung back with the bell); none in any other mode.
+/// The block a doll standing at `at` is on.
+fn block_under(at: [f64; 3]) -> [i32; 3] {
+    [at[0].floor() as i32, (at[1] + 0.01).floor() as i32, at[2].floor() as i32]
+}
+
+/// The block a doll in `mode` at `at` keeps to, having kept to `kept` (in this dimension): on
+/// standby the one it was on when it was put on standby, however far off it is now, or with none
+/// yet the one it is on; none in a mode that moves. The bell names its new one (`stand_by`).
 fn standby_block(mode: u8, kept: Option<[i32; 3]>, at: [f64; 3]) -> Option<[i32; 3]> {
-    if mode != goals::STANDBY {
-        return None;
-    }
-    let here = [at[0].floor() as i32, (at[1] + 0.01).floor() as i32, at[2].floor() as i32];
-    match kept {
-        Some(b) if (0..3).map(|i| (at[i] - (f64::from(b[i]) + 0.5)).powi(2)).sum::<f64>() <= goals::STANDBY_MOVED.powi(2) => Some(b),
-        _ => Some(here),
-    }
+    goals::holds_still(mode).then(|| kept.unwrap_or_else(|| block_under(at)))
 }
 
 /// Dolls whose `dress` write was refused, logged once each.
@@ -918,12 +926,15 @@ const ORDER_WAIT: Duration = Duration::from_secs(60);
 /// How long what changes a doll's things waits for it (until it is forgotten, in practice).
 const SAVE_WAIT: Duration = Duration::from_secs(7 * 24 * 3600);
 
-/// Doll `id` stands by.
-fn stand_by(host: &mut dyn ServerHost, id: u32) {
+/// Doll `id` stands by where it has been brought: at `at` in `dimension`, its block from now on.
+fn stand_by(host: &mut dyn ServerHost, id: u32, dimension: &str, at: [f64; 3]) {
     let holder = Holder::Entity(id);
     if DOLL.has(host, holder).unwrap_or(false) {
         let mut data = DOLL.get(host, holder).unwrap_or_default();
         data.mode = goals::STANDBY;
+        data.standby_at = Some(block_under(at));
+        data.standby_in = Some(dimension.to_owned());
+        goals::set_standby_at(id, data.standby_at);
         tell_state(id, &data);
         let _ = DOLL.set(host, holder, data);
     }
@@ -2450,7 +2461,7 @@ impl Mod {
                     if host.give_doll_stack(uuid, stack).is_some() {
                         // No room: it comes to its owner instead, as the bell calls it.
                         if dimension == to && teleport_mob(host, &to, id, at) {
-                            stand_by(host, id);
+                            stand_by(host, id, &to, at);
                         }
                         return;
                     }
@@ -3504,7 +3515,7 @@ impl Mod {
             if host.entity(id).is_some() {
                 if teleport_mob(host, &player.dimension, id, at) {
                     came += 1;
-                    stand_by(host, id);
+                    stand_by(host, id, &player.dimension, at);
                 }
                 continue;
             }
@@ -3520,7 +3531,7 @@ impl Mod {
                 ORDER_WAIT,
                 Box::new(move |_: &Mod, host: &mut dyn ServerHost| {
                     if teleport_mob(host, &to, id, at) {
-                        stand_by(host, id);
+                        stand_by(host, id, &to, at);
                     }
                 }),
             );
@@ -5548,15 +5559,28 @@ impl Hooks for Mod {
             && let (Some(at), Some(level)) = (e.position(host), e.level(host))
         {
             let dimension = level.dimension_id().to_owned();
-            SEEN.lock().ok().map(|mut s| s.insert(id, Seen { dimension, at, mode: data.mode, enabled: data.enabled, when: Instant::now() }));
+            SEEN.lock().ok().map(|mut s| s.insert(id, Seen { dimension: dimension.clone(), at, mode: data.mode, enabled: data.enabled, when: Instant::now() }));
             // Put on standby, it keeps to the block it is on; set to any other mode, it lets it go.
-            let block = standby_block(data.mode, data.standby_at, at);
-            if block != data.standby_at {
+            // Through a portal, it keeps to where it came out. (One saved before 0.47.6 has no
+            // dimension with its block: this one.)
+            let kept = data.standby_at.filter(|_| data.standby_in.as_ref().is_none_or(|d| *d == dimension));
+            let block = standby_block(data.mode, kept, at);
+            let block_in = block.map(|_| dimension.clone());
+            if block != data.standby_at || block_in != data.standby_in {
                 data.standby_at = block;
+                data.standby_in = block_in;
                 let _ = DOLL.set(host, holder, data.clone());
             }
+            // Taken far off it, it goes back, once its block's chunk is there to stand in.
+            if let Some(b) = block
+                && goals::far_off_standby(b, at)
+                && !goals::on_mission(id)
+                && host.chunk(level, [b[0] >> 4, b[2] >> 4]).is_some()
+            {
+                teleport_mob(host, &dimension, id, [f64::from(b[0]) + 0.5, f64::from(b[1]), f64::from(b[2]) + 0.5]);
+            }
         }
-        goals::set_standby_at(id, if data.mode == goals::STANDBY { data.standby_at } else { None });
+        goals::set_standby_at(id, data.standby_at);
         let (level, into, need) = favour_level(data.favour);
         goals::set_level(id, level);
         if let Some(doll) = doll_of(host, id) {
@@ -6275,6 +6299,7 @@ mod tests {
             giga: Some([-10, 63, 200]),
             tag: 77,
             standby_at: Some([4, 70, -9]),
+            standby_in: Some("minecraft:the_nether".to_owned()),
             energy: 31_500,
             trades: vec![joon::Trade::from_parts(vec![
                 Some(ItemStack::new("minecraft:emerald", 3)),
@@ -6374,8 +6399,15 @@ mod tests {
         assert_eq!(standby_block(goals::STANDBY, None, [10.7, 64.0, -3.2]), Some([10, 64, -4]));
         // Knocked a few blocks off: still its block.
         assert_eq!(standby_block(goals::STANDBY, Some([10, 64, -4]), [13.0, 64.0, -4.0]), Some([10, 64, -4]));
-        // Placed again or rung back far off: the block it is on now.
-        assert_eq!(standby_block(goals::STANDBY, Some([10, 64, -4]), [40.5, 70.0, 0.5]), Some([40, 70, 0]));
+        // Taken far off: still its block, and it goes back to it.
+        assert_eq!(standby_block(goals::STANDBY, Some([10, 64, -4]), [40.5, 70.0, 0.5]), Some([10, 64, -4]));
+        assert!(goals::far_off_standby([10, 64, -4], [40.5, 70.0, 0.5]));
+        assert!(goals::far_off_standby([10, 64, -4], [10.5, 90.0, -3.5]));
+        assert!(!goals::far_off_standby([10, 64, -4], [13.0, 64.0, -4.0]));
+        // Fallen straight down: it stays where it landed.
+        assert!(!goals::far_off_standby([10, 64, -4], [10.5, 30.0, -3.5]));
+        // Patchouli's other mode keeps to its block too.
+        assert_eq!(standby_block(goals::SNIPE, Some([10, 64, -4]), [40.5, 70.0, 0.5]), Some([10, 64, -4]));
         // Any other mode lets it go.
         assert_eq!(standby_block(goals::FOLLOW, Some([10, 64, -4]), [10.5, 64.0, -3.5]), None);
         assert!(!goals::off_standby_block([10, 64, -4], [10.6, 64.0, -3.4]));
@@ -6383,8 +6415,8 @@ mod tests {
         assert!(goals::off_standby_block([10, 64, -4], [10.5, 65.5, -3.5]));
         assert!(!goals::off_standby_block([10, 64, -4], [10.5, 61.0, -3.5]));
         // It is saved with the doll.
-        let data = DollData { standby_at: Some([10, 64, -4]), ..DollData::default() };
-        assert_eq!(decode(&encode(&data).unwrap()).unwrap().standby_at, Some([10, 64, -4]));
+        let data = DollData { standby_at: Some([10, 64, -4]), standby_in: Some("minecraft:overworld".to_owned()), ..DollData::default() };
+        assert_eq!(decode(&encode(&data).unwrap()).unwrap(), data);
     }
 
     #[test]

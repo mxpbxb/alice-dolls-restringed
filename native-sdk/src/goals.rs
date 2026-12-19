@@ -1557,9 +1557,20 @@ pub fn standby_at(id: u32) -> Option<[i32; 3]> {
     STANDBY_AT.lock().ok()?.get(&id).copied()
 }
 
-/// How far a doll on standby may be put from its block (the bell, a new placing, a teleport) before
-/// the block it keeps to becomes the one it is on now: a knock or a push is never this far.
+/// Whether a doll in `mode` keeps to one block: on standby, and Patchouli in her other mode.
+pub fn holds_still(mode: u8) -> bool {
+    matches!(mode, STANDBY | SNIPE)
+}
+
+/// Past this from its block, a doll is teleported back by the level (the chunk there must be
+/// loaded); nearer, it is only set back on it.
 pub const STANDBY_MOVED: f64 = 8.0;
+
+/// Whether a doll at `at` has been taken far off its block `block`.
+pub fn far_off_standby(block: [i32; 3], at: [f64; 3]) -> bool {
+    let d = [at[0] - f64::from(block[0]) - 0.5, at[1] - f64::from(block[1]), at[2] - f64::from(block[2]) - 0.5];
+    off_standby_block(block, at) && d.iter().map(|v| v * v).sum::<f64>() > STANDBY_MOVED * STANDBY_MOVED
+}
 
 /// Whether a doll at `at` is off its standby block `block`: more than a third of a block from its
 /// middle across, or up off it (a fall down stays where it landed).

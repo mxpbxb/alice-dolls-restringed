@@ -399,7 +399,7 @@ fn tick_doll(m: &mut Mob, w: &MobWorld) {
         sit_on_head(m, w);
     }
     // On standby (its work AI on or off) it stays on the block where it was put on standby.
-    if state.mode == STANDBY
+    if holds_still(state.mode)
         && !on_mission(m.id)
         && let Some(block) = standby_at(m.id)
     {
@@ -527,13 +527,14 @@ fn tick_doll(m: &mut Mob, w: &MobWorld) {
 /// Standby: before its goals each tick, a doll keeps to `block`. It can't walk (no speed, no path,
 /// nothing across), so no goal (a fight, a shot, picking things up, wandering) carries it off; it
 /// still turns to look and shoots from where it stands. Knocked or pushed off, it is put back on the
-/// middle of the block.
+/// middle of the block; taken far off, it waits for the api crate to teleport it back.
 fn stand_by(m: &mut Mob, block: [i32; 3]) {
     m.attrs.speed = 0.0;
     m.nav_stop();
     m.velocity.x = 0.0;
     m.velocity.z = 0.0;
-    if off_standby_block(block, [m.position.x, m.position.y, m.position.z]) {
+    let at = [m.position.x, m.position.y, m.position.z];
+    if off_standby_block(block, at) && !far_off_standby(block, at) {
         m.position.x = f64::from(block[0]) + 0.5;
         m.position.y = f64::from(block[1]);
         m.position.z = f64::from(block[2]) + 0.5;
