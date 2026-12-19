@@ -347,6 +347,7 @@ fn data_in(doll: &Doll, owner: u128, stack: &DollStack) -> DollData {
         owner,
         items: crate::items_in(stack, crate::slots_at(doll, favour, form_level)),
         baubles: crate::baubles_in(stack),
+        extensions: crate::extensions_in(stack),
         favour,
         form_level,
         ..DollData::default()
@@ -360,6 +361,7 @@ fn stack_with(stack: &DollStack, doll: &'static Doll, data: &DollData) -> DollSt
         owner: data.owner,
         items: data.items.clone(),
         baubles: data.baubles.clone(),
+        extensions: data.extensions.clone(),
         favour: data.favour,
         form_level: data.form_level,
         trades: Vec::new(),

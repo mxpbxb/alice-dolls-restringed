@@ -401,6 +401,7 @@ fn tick_doll(m: &mut Mob, w: &MobWorld) {
     // On standby (its work AI on or off) it stays on the block where it was put on standby.
     if holds_still(state.mode)
         && !on_mission(m.id)
+        && !driven(m.id)
         && let Some(block) = standby_at(m.id)
     {
         stand_by(m, block);
@@ -499,6 +500,7 @@ fn tick_doll(m: &mut Mob, w: &MobWorld) {
         // Nitori builds her owner's Horizonmatica placement round her.
         Kind::Nitori => {
             ai.goals.add(1, Builder::default());
+            ai.goals.add(-10, Driven);
         }
     }
     let idle = kind == Kind::Alice;
@@ -4903,6 +4905,45 @@ impl Goal for Mission {
 
 // ---- Nitori ----
 
+/// Under her owner's Remote Controller: she walks, jumps and looks as their keys and mouse say, and
+/// does nothing of her own.
+#[derive(Clone, Debug)]
+struct Driven;
+
+impl Goal for Driven {
+    fn flags(&self) -> u8 {
+        goals::MOVE | goals::LOOK | goals::JUMP
+    }
+    fn can_use(&mut self, m: &mut Mob, _: &mut Cx) -> bool {
+        m.alive() && driven(m.id)
+    }
+    fn every_tick(&self) -> bool {
+        true
+    }
+    fn tick(&mut self, m: &mut Mob, _: &mut Cx) {
+        let Some(drive) = drive_of(m.id) else { return };
+        m.nav_stop();
+        m.yaw = drive.yaw;
+        m.head_yaw = drive.yaw;
+        m.head_pitch = drive.pitch;
+        let [x, z] = drive_push(&drive);
+        let moving = x != 0.0 || z != 0.0;
+        m.velocity.x = x;
+        m.velocity.z = z;
+        if m.fluids.in_water {
+            m.velocity.y = if drive.jump { 0.15 } else { m.velocity.y.max(-0.08) };
+        } else if m.on_ground && (drive.jump || (moving && m.horizontal_collision)) {
+            m.velocity.y = 0.42;
+        }
+    }
+    fn box_clone(&self) -> Box<dyn Goal> {
+        Box::new(self.clone())
+    }
+    fn name(&self) -> &'static str {
+        "NitoriDriven"
+    }
+}
+
 /// How near Nitori must be to put a block down: from her eyes to its middle.
 const BUILD_REACH: f64 = 4.5;
 /// Ticks between two blocks.
@@ -4946,7 +4987,7 @@ fn block_middle(at: [i32; 3]) -> [f64; 3] {
 
 impl Builder {
     fn allowed(m: &Mob) -> bool {
-        m.alive() && state(m.id).is_some_and(|s| s.enabled)
+        m.alive() && !driven(m.id) && state(m.id).is_some_and(|s| s.enabled)
     }
     fn flies(m: &Mob) -> bool {
         in_mode(m, PATROL)

@@ -116,6 +116,14 @@ doll's owner, mode, inventory and love and draws its model, and `src/mixins/` (`
 hooks) gives the dolls their jobs. Pack it with `cargo horizon-mod build` against the Horizon SDK
 it pins; the launcher builds it (`native-build`). `native/` is the old `.hnmod` form, up to 0.42.7.
 
+## Extension parts
+
+Under everything else on a doll's screen is a row of nine chip slots for extension parts. For now they
+are Nitori's, from Kappa Tech (0.12.0 or later): a **Remote Receiver**, so her owner can drive her with a
+Remote Controller, and a **Camera Extension**, so they see through her eyes while they do. Driven, she
+walks, jumps, mines up to what an iron pickaxe does (at half its speed) and builds from her row, for 100 FE
+a block, within 64 blocks of her owner. Sneak to let go. A picked-up doll keeps its parts.
+
 ## Credits
 
 - **Alice's Dolls** by iwa_yukinoshita: the dolls, their designs, models and art, used with permission.
@@ -128,3 +136,5 @@ it pins; the launcher builds it (`native-build`). `native/` is the old `.hnmod` 
 Touhou Project is by ZUN; this is a non-commercial fan work. No Minecraft code or assets are included.
 
 Nitori reads placements with the schematic loading and placement code of keksi2k's Horizonmatica 0.4.0 (MIT), copied into `native-sdk/src/horizonmatica` with its licence.
+
+The extension slots' chip outline is drawn from Vault Hunters' acceleration chip, with Iskall85's permission.

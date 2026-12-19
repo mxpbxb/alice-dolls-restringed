@@ -1852,6 +1852,52 @@ pub fn detonate(id: u32) {
 pub const PUNCH_FUSE: i32 = 10;
 
 
+/// How a doll under a Remote Controller is to move this tick: her driver's keys and look.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Drive {
+    /// -1 to 1 each: forward, and to the left.
+    pub forward: f32,
+    pub left: f32,
+    pub jump: bool,
+    pub yaw: f32,
+    pub pitch: f32,
+}
+
+/// The dolls being driven: the api crate writes it, her goal moves her by it.
+static DRIVEN: LazyLock<Mutex<HashMap<u32, Drive>>> = LazyLock::new(Default::default);
+
+pub fn set_drive(id: u32, drive: Option<Drive>) {
+    if let Ok(mut d) = DRIVEN.lock() {
+        match drive {
+            Some(drive) => d.insert(id, drive),
+            None => d.remove(&id),
+        };
+    }
+}
+
+pub fn drive_of(id: u32) -> Option<Drive> {
+    DRIVEN.lock().ok()?.get(&id).copied()
+}
+
+pub fn driven(id: u32) -> bool {
+    drive_of(id).is_some()
+}
+
+/// A walking pace, in blocks a tick.
+pub const DRIVE_SPEED: f64 = 0.2;
+
+/// Where `drive` pushes a doll: x and z, in blocks a tick, no faster slantwise.
+pub fn drive_push(drive: &Drive) -> [f64; 2] {
+    let (f, l) = (f64::from(drive.forward), f64::from(drive.left));
+    let len = (f * f + l * l).sqrt();
+    if len < 1e-3 {
+        return [0.0, 0.0];
+    }
+    let (sin, cos) = f64::from(drive.yaw).to_radians().sin_cos();
+    let k = DRIVE_SPEED / len.max(1.0);
+    [(l * cos - f * sin) * k, (f * cos + l * sin) * k]
+}
+
 pub static ON_MISSION: LazyLock<Mutex<HashSet<u32>>> = LazyLock::new(Default::default);
 pub static BURST: LazyLock<Mutex<HashSet<u32>>> = LazyLock::new(Default::default);
 

@@ -23,6 +23,7 @@ mod joon_play;
 mod joon_ui;
 mod horizonmatica;
 mod nitori;
+mod remote;
 mod worn;
 mod players;
 pub mod stacks;
@@ -325,6 +326,8 @@ struct DollData {
     keep_rock: bool,
     /// Its baubles: the 4x4 grid, `goals::BAUBLE_SLOTS` of them.
     baubles: Vec<Option<ItemStack>>,
+    /// Its extension parts: the row of chip slots, `remote::SLOTS` of them.
+    extensions: Vec<Option<ItemStack>>,
     /// The anchor it keeps to on patrol: the nearest within 30 blocks when it was placed or set to
     /// patrol.
     anchor: Option<[i32; 3]>,
@@ -361,6 +364,7 @@ impl Default for DollData {
             bound: 0,
             keep_rock: false,
             baubles: vec![None; goals::BAUBLE_SLOTS],
+            extensions: vec![None; remote::SLOTS],
             xp: 0,
             favour: 0,
             form_level: 0,
@@ -397,6 +401,9 @@ fn encode(data: &DollData) -> Result<Compound, AttachmentError> {
         ("Baubles".into(), stacks::encode_items(&data.baubles)),
     ]
     .into();
+    if data.extensions.iter().any(Option::is_some) {
+        tag.insert("Extensions".into(), stacks::encode_items(&data.extensions));
+    }
     if let Some(a) = data.anchor {
         tag.insert("anchor".into(), Tag::IntArray(a.to_vec()));
     }
@@ -468,6 +475,7 @@ fn decode(tag: &Compound) -> Result<DollData, AttachmentError> {
         },
         keep_rock: byte("keep_rock").is_some_and(|n| n != 0),
         baubles: stacks::decode_items(tag.get(&"Baubles".into()), 16),
+        extensions: stacks::decode_items(tag.get(&"Extensions".into()), remote::SLOTS),
         anchor: match tag.get(&"anchor".into()) {
             Some(Tag::IntArray(v)) if v.len() == 3 => Some([v[0], v[1], v[2]]),
             _ => None,
@@ -669,6 +677,7 @@ struct Known {
     owner: u128,
     items: Vec<Option<ItemStack>>,
     baubles: Vec<Option<ItemStack>>,
+    extensions: Vec<Option<ItemStack>>,
     favour: u32,
     form_level: u32,
     trades: Vec<joon::Trade>,
@@ -685,6 +694,7 @@ fn remember(id: u32, doll: &'static Doll, data: &DollData) {
                 owner: data.owner,
                 items: data.items.clone(),
                 baubles: data.baubles.clone(),
+                extensions: data.extensions.clone(),
                 favour: data.favour,
                 form_level: data.form_level,
                 trades: data.trades.clone(),
@@ -876,7 +886,7 @@ fn doll_dies(host: &mut dyn ServerHost, id: u32) -> Flow {
     let saved = || -> Option<Known> {
         let doll = doll_of(host, id)?;
         let d = DOLL.get(host, Holder::Entity(id)).into_iter().next()?;
-        Some(Known { doll, owner: d.owner, items: d.items, baubles: d.baubles, favour: d.favour, form_level: d.form_level, trades: d.trades })
+        Some(Known { doll, owner: d.owner, items: d.items, baubles: d.baubles, extensions: d.extensions, favour: d.favour, form_level: d.form_level, trades: d.trades })
     };
     let Some(mut k) = forget(id).or_else(saved) else { return Flow::Continue };
     if let Some(live) = goals::inventory(id) {
@@ -1145,6 +1155,15 @@ fn belongings(k: &Known) -> Vec<ItemStack> {
     if !worn.is_empty() {
         let data = item.extra.get_or_insert_with(|| Box::new(StackData::default()));
         data.container.extend(worn);
+    }
+    // Its extension parts ride in one stack's own container: there is no room for nine more slots.
+    let parts: Vec<(u8, ItemStack)> =
+        k.extensions.iter().enumerate().filter_map(|(i, s)| Some((i as u8, s.clone()?))).collect();
+    if !parts.is_empty() {
+        let mut holder = ItemStack::new("minecraft:paper", 1);
+        holder.extra = Some(Box::new(StackData { container: parts, ..StackData::default() }));
+        let data = item.extra.get_or_insert_with(|| Box::new(StackData::default()));
+        data.container.push((EXTENSIONS_IN_ITEM, holder));
     }
     if k.favour > 0 {
         let data = item.extra.get_or_insert_with(|| Box::new(StackData::default()));
@@ -1460,6 +1479,22 @@ fn baubles_in(stack: &ItemStack) -> Vec<Option<ItemStack>> {
         }
     }
     b
+}
+
+/// Where a doll item keeps its doll's extension parts: past Joon's trades, short of the favour.
+const EXTENSIONS_IN_ITEM: u8 = 247;
+
+/// The extension parts a doll item carries.
+fn extensions_in(stack: &ItemStack) -> Vec<Option<ItemStack>> {
+    let mut parts = vec![None; remote::SLOTS];
+    for (_, holder) in stack.container().iter().filter(|(i, _)| *i == EXTENSIONS_IN_ITEM) {
+        for (i, s) in holder.container() {
+            if let Some(slot) = parts.get_mut(usize::from(*i)) {
+                *slot = Some(s.clone());
+            }
+        }
+    }
+    parts
 }
 
 fn items_in(stack: &ItemStack, slots: usize) -> Vec<Option<ItemStack>> {
@@ -2559,6 +2594,7 @@ impl Mod {
                         owner: uuid,
                         items: goals::inventory(id).unwrap_or_else(|| data.items.clone()),
                         baubles: data.baubles.clone(),
+                        extensions: data.extensions.clone(),
                         favour: data.favour,
                         form_level: data.form_level,
                         trades: data.trades.clone(),
@@ -2803,6 +2839,7 @@ impl Mod {
             owner: lost.owner,
             items: goals::inventory(hurt).unwrap_or_else(|| lost.items.clone()),
             baubles: lost.baubles.clone(),
+            extensions: lost.extensions.clone(),
             favour: lost.favour,
             form_level: lost.form_level,
             trades: lost.trades.clone(),
@@ -3249,6 +3286,7 @@ impl Mod {
                     owner: player.uuid,
                     items,
                     baubles: data.baubles.clone(),
+                    extensions: data.extensions.clone(),
                     favour: data.favour,
                     form_level: data.form_level,
                     trades: data.trades.clone(),
@@ -3307,6 +3345,18 @@ impl Mod {
                 if let Ok(mut pending) = PENDING.lock() {
                     pending.push((player.uuid, id));
                 }
+                return Flow::Cancel;
+            }
+            // An extension part opens her screen, to put it in its row.
+            Some(item) if remote::is_extension(item) => {
+                if let Ok(mut pending) = PENDING.lock() {
+                    pending.push((player.uuid, id));
+                }
+                return Flow::Cancel;
+            }
+            // The Remote Controller: her receiver answers it.
+            Some(remote::CONTROLLER) => {
+                remote::start(host, player.uuid, id);
                 return Flow::Cancel;
             }
             // A doll puts on armour or a shield it is handed, taking off what it had there.
@@ -3874,7 +3924,7 @@ impl Mod {
         OUTLINES_LOGGED.store(false, std::sync::atomic::Ordering::Relaxed);
         if name == goals::NITORI {
             let fe = goals::energy(id).unwrap_or(data.energy);
-            host.action_bar(player, Text::literal(format!("Nitori: {fe} / {} FE · the last cell of the 3x3 below is her battery slot", goals::NITORI_FE)));
+            host.action_bar(player, Text::literal(format!("Nitori: {fe} / {} FE · the last cell of the 3x3 below is her battery slot · the chip row: extension parts", goals::NITORI_FE)));
         } else if size > goals::ARMOUR_SLOTS + 1 && !joon {
             host.action_bar(player, Text::literal("Last 4 slots: armour (helmet last) · the one before: shield · the 3x3 below: baubles"));
         }
@@ -4219,6 +4269,7 @@ impl Mod {
             owner: player.uuid,
             items,
             baubles: baubles_in(&taken),
+            extensions: extensions_in(&taken),
             anchor,
             favour,
             form_level,
@@ -4436,6 +4487,7 @@ fn receive_doll_packet(channel: &str, data: &[u8]) {
         }
         net::JOON => joon_ui::receive(data),
         net::NITORI_AT => nitori::receive_at(data),
+        net::REMOTE => remote::receive_state(data),
         net::NITORI_FE => {
             if let Ok(mut c) = CLIENT_NITORI_FE.lock() {
                 *c = net::decode_nitori_fe(data);
@@ -4509,6 +4561,12 @@ impl mod_api::IPayloadHandler for DollPacket {
             {
                 nitori::receive_jobs(player.uuid(), id, jobs);
             }
+        } else if self.0 == net::REMOTE_INPUT {
+            if let Ok(player) = context.player()
+                && let Some(input) = net::decode_remote_input(&bytes.0)
+            {
+                remote::receive_input(player.uuid(), input);
+            }
         } else if context.client_host().is_ok() {
             receive_doll_packet(self.0, &bytes.0);
         }
@@ -4546,7 +4604,12 @@ fn send_doll_packet(host: &mut dyn ServerHost, uuid: u128, channel: &str, bytes:
     /// A doll item that carries an inventory lists it, as a shulker box does.
     fn doll_tooltip(host: &dyn ClientHost, event: &mut TooltipEvent<'_>) {
         let Some(stack) = ItemStack::from_game(host, event.stack) else { return };
-        let held = stack.container();
+        // Its extension parts by name, not the stack that holds them.
+        let held: Vec<(u8, ItemStack)> = stack
+            .container()
+            .iter()
+            .flat_map(|(i, s)| if *i == EXTENSIONS_IN_ITEM { s.container().to_vec() } else { vec![(*i, s.clone())] })
+            .collect();
         for (_, s) in held.iter().take(TOOLTIP_STACKS) {
             let line = format!("§7{} x{}", item_label(&s.item), s.count);
             event.lines.push((host.text_from_legacy(&line).unwrap_or_else(|_| Text::literal(&line)), u32::MAX));
@@ -4670,6 +4733,9 @@ impl Hooks for Mod {
         payloads.optional().play_to_client(mod_api::PayloadId(net::NITORI_AT.into()), Some(std::sync::Arc::new(DollPacket(net::NITORI_AT))));
         payloads.optional().play_to_client(mod_api::PayloadId(net::NITORI_FE.into()), Some(std::sync::Arc::new(DollPacket(net::NITORI_FE))));
         payloads.optional().play_to_server(mod_api::PayloadId(net::NITORI_JOBS.into()), std::sync::Arc::new(DollPacket(net::NITORI_JOBS)));
+        // The Remote Controller: optional both ways, so a client without it still joins.
+        payloads.optional().play_to_client(mod_api::PayloadId(net::REMOTE.into()), Some(std::sync::Arc::new(DollPacket(net::REMOTE))));
+        payloads.optional().play_to_server(mod_api::PayloadId(net::REMOTE_INPUT.into()), std::sync::Arc::new(DollPacket(net::REMOTE_INPUT)));
     }
 
     /// Marisa's stars and Reimu's amulets, as danmaku facing the camera: a star a yellow glow with a
@@ -4693,6 +4759,7 @@ impl Hooks for Mod {
     }
 
     fn submit_custom_geometry(&self, host: &dyn ClientHost, event: &mut SubmitCustomGeometryEvent<'_>) {
+        remote::draw_aim(host, &mut *event.draw);
         let shots = shots_shown();
         let beams = beams_shown();
         let marked = HIGHLIGHT
@@ -4804,7 +4871,7 @@ impl Hooks for Mod {
             joon_ui::draw(host, event.draw, event.screen.rect, event.screen.mouse);
             return;
         }
-        let Some(net::Menu { title: name, total: size, offset, view, empty, big, .. }) = CLIENT_MENU.lock().ok().and_then(|v| v.clone()) else {
+        let Some(net::Menu { title: name, total: size, offset, view, empty, big, switch_window, .. }) = CLIENT_MENU.lock().ok().and_then(|v| v.clone()) else {
             return;
         };
         if event.screen.title.is_none_or(|t| host.text_string(t).ok().as_deref() != Some(name.as_str())) {
@@ -4819,6 +4886,13 @@ impl Hooks for Mod {
                 event.draw.fill([sx, sy, 16.0, 16.0], 0xFF8B_8B8B);
                 event.draw.gui_draw_item_with(&stack, [sx, sy], Some(&short_count(*count)));
             }
+        }
+        // The extension row: a chip's outline in each empty slot, as the armour slots have theirs.
+        let row = doll_menu::extension_row(view, name.starts_with(goals::JOON), switch_window.is_some());
+        for (k, _) in empty.iter().skip(view).take(remote::SLOTS).enumerate().filter(|(_, e)| **e) {
+            let i = row + k;
+            let (sx, sy) = (x + 8.0 + 18.0 * (i % 9) as f32, y + 18.0 + 18.0 * (i / 9) as f32);
+            event.draw.sprite("alice_dolls_native:gui/extension_slot", [0.0, 0.0, 16.0, 16.0], [sx, sy, 16.0, 16.0], None);
         }
         if name.starts_with(goals::NITORI) {
             nitori_screen(event, view, CLIENT_NITORI_FE.lock().ok().and_then(|c| *c));
@@ -4964,6 +5038,7 @@ impl Hooks for Mod {
     fn client_tick_post(&self, host: &mut dyn ClientHost, _: &mut ClientTickPostEvent) {
         joon_ui::tick(host);
         nitori::client_tick(host);
+        remote::client_tick(host);
         // Her photo taken: the HUD as it was.
         let pov_over = AYA_POV.lock().is_ok_and(|p| p.is_none());
         if pov_over && let Some(mode) = AYA_HUD.lock().ok().and_then(|mut h| h.take()) {
@@ -5016,8 +5091,52 @@ impl Hooks for Mod {
         *event.text = Some(favour_tag(doll.name, level, into, need) + &health_tag(health, max));
     }
 
+    /// Driving a doll with the Remote Controller: the keys are hers, the player stands still.
+    fn movement_input(&self, _: &dyn ClientHost, event: &mut mod_api::MovementInputEvent) {
+        remote::take_keys(event);
+    }
+
+    fn interaction_key_mapping_triggered(&self, _: &mut dyn ClientHost, event: &mut mod_api::InteractionKeyMappingTriggeredEvent) -> Flow {
+        if !remote::driving() {
+            return Flow::Continue;
+        }
+        event.swing_hand = false;
+        Flow::Cancel
+    }
+
+    fn mouse_scrolling(&self, host: &mut dyn ClientHost, event: &mut mod_api::MouseScrollingEvent) -> Flow {
+        if host.playing() && remote::scrolled(event.scroll[1]) { Flow::Cancel } else { Flow::Continue }
+    }
+
+    fn render_hand(&self, _: &dyn ClientHost, _: &mut mod_api::RenderHandEvent<'_, '_>) -> Flow {
+        if remote::through_camera() { Flow::Cancel } else { Flow::Continue }
+    }
+
+    fn block_highlight(&self, _: &dyn ClientHost, _: &mut mod_api::BlockHighlightEvent) -> Flow {
+        if remote::driving() { Flow::Cancel } else { Flow::Continue }
+    }
+
+    fn render_gui_post(&self, host: &dyn ClientHost, event: &mut mod_api::RenderGuiPostEvent<'_>) {
+        remote::draw_hud(host, &mut *event.draw);
+    }
+
+    /// The Remote Controller used on nothing: her owner's nearest Nitori with a Receiver answers.
+    fn right_click_item(&self, host: HostSide<'_>, event: &mut mod_api::RightClickItemEvent<'_>) -> Flow {
+        let item = event.click.stack.item();
+        match host {
+            HostSide::Server(host) if item.id(host) == remote::CONTROLLER => remote::call(host, event.click.player),
+            HostSide::Client(host) if item.id(host) == remote::CONTROLLER => {}
+            _ => return Flow::Continue,
+        }
+        *event.cancellation_result = InteractionResult::Success;
+        Flow::Cancel
+    }
+
     /// While Aya's photo is being taken, the camera is hers.
     fn camera_pose(&self, _host: &dyn ClientHost, event: &mut CameraPoseEvent<'_>) {
+        if let Some(eye) = remote::camera(f64::from(event.partial)) {
+            *event.position = eye;
+        }
         let Ok(mut pov) = AYA_POV.lock() else { return };
         let Some((photo, frames)) = pov.as_mut() else { return };
         *event.position = photo.eye;
@@ -5217,6 +5336,7 @@ impl Hooks for Mod {
             owner: player.uuid,
             items,
             baubles: data.baubles.clone(),
+            extensions: data.extensions.clone(),
             favour: data.favour,
             form_level: data.form_level,
             trades: data.trades.clone(),
@@ -5240,6 +5360,7 @@ impl Hooks for Mod {
             return;
         }
         drop_late_calls(host);
+        remote::server_tick(host);
         let players = host.server_players();
         let placed: Vec<(u128, mod_api::Hand, ItemStack)> = CREATIVE_PLACED.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
         for (uuid, hand, doll) in placed {
@@ -5625,6 +5746,7 @@ impl Hooks for Mod {
         if joon_play::is_visiting(event.entity) {
             self.visit_tick(host, event.entity);
         }
+        remote::doll_tick(host, event.entity);
         let asked: Vec<(u128, u32)> = PENDING_BAUBLES.lock().map(|mut p| std::mem::take(&mut *p)).unwrap_or_default();
         for (player, doll) in asked {
             self.at_doll(host, doll, ORDER_WAIT, Box::new(move |m: &Mod, host: &mut dyn ServerHost| m.open_baubles(host, player, doll)));
@@ -5798,6 +5920,7 @@ impl Hooks for Mod {
             if let Some(b) = block
                 && goals::far_off_standby(b, at)
                 && !goals::on_mission(id)
+                && !goals::driven(id)
                 && host.chunk(level, [b[0] >> 4, b[2] >> 4]).is_some()
             {
                 teleport_mob(host, &dimension, id, [f64::from(b[0]) + 0.5, f64::from(b[1]), f64::from(b[2]) + 0.5]);
@@ -5845,7 +5968,11 @@ impl Hooks for Mod {
             && let Ok(mut v) = MENU_VIEWS.lock()
             && let Some(view) = v.get_mut(&player)
         {
-            view.empty = (0..view.view).map(|i| contents.get(i).is_none_or(Option::is_none)).collect();
+            // Her storage slots, then the row of extension slots.
+            let joon = view.title.starts_with(goals::JOON);
+            let row = doll_menu::extension_row(view.view, joon, view.switch_window.is_some());
+            let parts = if view.view > 0 && view.title != doll_menu::ENDER_TITLE { row..row + remote::SLOTS } else { 0..0 };
+            view.empty = (0..view.view).chain(parts).map(|i| contents.get(i).is_none_or(Option::is_none)).collect();
         }
         if let Some(uuid) = host.entity(id).and_then(|e| e.uuid(host))
             && let Ok(mut u) = UUIDS.lock()
@@ -6005,6 +6132,7 @@ impl Hooks for Mod {
             }
             if let Ok(data) = DOLL.get(host, holder) {
                 k.baubles = data.baubles;
+                k.extensions = data.extensions;
             }
             event.drops.clear();
             let left = give_to_owner(host, k.owner, belongings(&k));
@@ -6247,6 +6375,9 @@ impl Hooks for Mod {
             return Flow::Continue;
         }
         if mission_shown(event.entity.id) {
+            return Flow::Cancel;
+        }
+        if remote::seen_through(event.entity.id) {
             return Flow::Cancel;
         }
         // A doll on the head isn't drawn from the eyes it sits over: it would fill the view.
@@ -6572,6 +6703,7 @@ mod tests {
             bound: 99 << 70 | 5,
             keep_rock: true,
             baubles: { let mut b = vec![None; goals::BAUBLE_SLOTS]; b[0] = Some(ItemStack::new("alice_dolls:mute_bauble", 1)); b },
+            extensions: { let mut e = vec![None; remote::SLOTS]; e[8] = Some(ItemStack::new(remote::RECEIVER, 1)); e },
             anchor: Some([10, -40, 7]),
             xp: 1234,
             favour: 4321,
@@ -6594,6 +6726,31 @@ mod tests {
         assert_eq!(decode(&encode(&data).unwrap()).unwrap(), data);
         let data = DollData { owner: 7 << 64, ..DollData::default() };
         assert_eq!(decode(&encode(&data).unwrap()).unwrap(), data);
+    }
+
+    #[test]
+    fn extension_parts_ride_in_the_dolls_item() {
+        let nitori = DOLLS.iter().find(|d| d.name == goals::NITORI).unwrap();
+        let mut extensions = vec![None; remote::SLOTS];
+        extensions[0] = Some(ItemStack::new(remote::RECEIVER, 1));
+        extensions[8] = Some(ItemStack::new(remote::CAMERA, 1));
+        let k = Known {
+            doll: nitori,
+            owner: 1,
+            items: vec![None; nitori.slots],
+            baubles: vec![None; goals::BAUBLE_SLOTS],
+            extensions: extensions.clone(),
+            favour: 5,
+            form_level: 0,
+            trades: Vec::new(),
+        };
+        let item = &belongings(&k)[0];
+        assert_eq!(extensions_in(item), extensions);
+        assert_eq!(items_in(item, nitori.slots), vec![None; nitori.slots]);
+        assert_eq!(baubles_in(item), vec![None; goals::BAUBLE_SLOTS]);
+        assert_eq!(favour_in(item).0, 5);
+        // Clear of Joon's trades.
+        assert!(EXTENSIONS_IN_ITEM > joon::MORE_TRADES_IN_ITEM && EXTENSIONS_IN_ITEM < FAVOUR_IN_ITEM);
     }
 
     #[test]
@@ -6767,6 +6924,7 @@ mod tests {
             owner: 1,
             items: vec![None; horai.slots],
             baubles: vec![None; goals::BAUBLE_SLOTS],
+            extensions: vec![None; remote::SLOTS],
             favour: 777,
             form_level: 3,
             trades: Vec::new(),

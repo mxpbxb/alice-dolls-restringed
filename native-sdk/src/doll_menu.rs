@@ -16,7 +16,7 @@ use mod_api::{
 
 use crate::players::max_stack_size;
 
-use crate::{DOLL, DollData, KIND, bauble_block, doll_of, goals, same_kind, stack_limit, switch_row};
+use crate::{DOLL, DollData, KIND, bauble_block, doll_of, goals, remote, same_kind, stack_limit, switch_row};
 use crate::stacks::DollStack;
 
 const BAUBLES: usize = 512;
@@ -24,9 +24,16 @@ const FILLER: usize = BAUBLES + goals::BAUBLE_SLOTS;
 const SWITCH: usize = FILLER + 2;
 /// Moscow's ender chest tab, in the first cell of her bauble grid.
 const ENDER_TAB: usize = SWITCH + 9;
+/// Her extension parts' row, under everything else.
+const EXTENSIONS: usize = ENDER_TAB + 1;
 /// The first bauble grid cell: where Moscow's ender chest tab sits.
 pub(crate) const ENDER_CELL: usize = 0;
 const ENDER_SLOTS: usize = 27;
+/// The screen's slot the extension row starts at, under `view` storage slots, the bauble grid (Joon
+/// has none) and the keep-or-void switch's row.
+pub(crate) fn extension_row(view: usize, joon: bool, switch: bool) -> usize {
+    view + if joon { 0 } else { goals::BAUBLE_CELLS } + usize::from(switch) * 9
+}
 /// The title of the ender chest screen Moscow opens.
 pub(crate) const ENDER_TITLE: &str = "Ender Chest";
 
@@ -179,7 +186,7 @@ pub(crate) fn open(
     let joon = is_joon(host, id);
     let cells = if joon { 0 } else { goals::BAUBLE_CELLS };
     let rows = (layout.slots + cells).div_ceil(9);
-    let total_rows = rows + usize::from(has_switch);
+    let total_rows = rows + usize::from(has_switch) + usize::from(layout.slots > 0);
     let name = format!("alice_dolls_native:inventory_{total_rows}");
     let kind = host.menu_keys().into_iter().find(|kind| kind.id(host) == name)?;
     let window = player.open_mod_menu(host, kind, title, Vec::new(), None, replace).ok()??;
@@ -234,7 +241,9 @@ fn bind(
             None => FILLER,
         });
     let switch = (0..usize::from(has_switch) * 9).map(|column| SWITCH + column);
-    let places = slots.chain(baubles).chain(switch)
+    // The grid on a screen of its own has no row of parts.
+    let parts = (0..if layout.slots > 0 { remote::SLOTS } else { 0 }).map(|column| EXTENSIONS + column);
+    let places = slots.chain(baubles).chain(switch).chain(parts)
         .map(|slot| MenuSlotPlace::EntityItems { entity, slot })
         .collect();
     player.back_mod_menu_slots(host, window, places).is_ok()
@@ -262,7 +271,9 @@ impl DollInventory {
     }
 
     fn item(data: &DollData, index: usize) -> Option<&DollStack> {
-        if index >= BAUBLES {
+        if index >= EXTENSIONS {
+            data.extensions.get(index - EXTENSIONS)?.as_ref()
+        } else if index >= BAUBLES {
             data.baubles.get(index - BAUBLES)?.as_ref()
         } else {
             data.items.get(index)?.as_ref()
@@ -270,7 +281,9 @@ impl DollInventory {
     }
 
     fn slot(data: &mut DollData, index: usize) -> Option<&mut Option<DollStack>> {
-        if index >= BAUBLES {
+        if index >= EXTENSIONS {
+            data.extensions.get_mut(index - EXTENSIONS)
+        } else if index >= BAUBLES {
             data.baubles.get_mut(index - BAUBLES)
         } else {
             data.items.get_mut(index)
@@ -284,6 +297,12 @@ impl DollInventory {
                 return 0;
             }
             return host.max_stack_size(resource.item()).unwrap_or(64);
+        }
+        if index >= EXTENSIONS {
+            // One of each part, and only on the dolls it goes on.
+            let twice = data.extensions.iter().enumerate().any(|(i, s)| i != index - EXTENSIONS && s.as_ref().is_some_and(|s| s.item == item));
+            let fits = doll_of(host, self.0.id()).is_some_and(|doll| remote::fits(doll.name, &item));
+            return u32::from(index < EXTENSIONS + remote::SLOTS && fits && !twice);
         }
         if index >= BAUBLES {
             // Nitori's first bauble cell is her battery slot: any one item, which she draws power from.
@@ -313,7 +332,7 @@ impl DollInventory {
         match index {
             FILLER => bauble_block(&[]).into_iter().next().flatten(),
             ENDER_TAB => Some(DollStack::new("minecraft:ender_chest", 1)),
-            SWITCH.. => switch_row(data.keep_rock).get(index - SWITCH)?.clone(),
+            SWITCH..ENDER_TAB => switch_row(data.keep_rock).get(index - SWITCH)?.clone(),
             _ => Self::item(data, index).cloned(),
         }
     }
@@ -321,7 +340,7 @@ impl DollInventory {
 
 impl ResourceHandler<ItemResource> for DollInventory {
     fn size(&self, _: &mut dyn ServerHost) -> usize {
-        ENDER_TAB + 1
+        EXTENSIONS + remote::SLOTS
     }
 
     fn resource(&self, host: &mut dyn ServerHost, index: usize) -> Option<ItemResource> {
@@ -392,7 +411,7 @@ impl ResourceHandler<ItemResource> for DollInventory {
 
 pub fn inventory_screen(menu: &str) -> Option<mod_api::Screen> {
     let rows = menu.strip_prefix("alice_dolls_native:inventory_")?.parse::<u8>().ok()?;
-    if !(3..=6).contains(&rows) {
+    if !(3..=7).contains(&rows) {
         return None;
     }
     let slots = (0..rows * 9)

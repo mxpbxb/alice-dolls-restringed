@@ -32,6 +32,10 @@ pub const NITORI_AT: &str = "alice_dolls_native:nitori_at";
 /// From her owner's client: the blocks of their Horizonmatica placement round her still to build.
 pub const NITORI_FE: &str = "alice_dolls_native:nitori_fe";
 pub const NITORI_JOBS: &str = "alice_dolls_native:nitori_jobs";
+/// To a player driving a doll with a Remote Controller: what they drive (empty: no more).
+pub const REMOTE: &str = "alice_dolls_native:remote";
+/// From them, each tick: their keys and look.
+pub const REMOTE_INPUT: &str = "alice_dolls_native:remote_input";
 /// The most blocks one message carries, and the bytes they may take.
 pub const MAX_JOBS: usize = 256;
 const MAX_JOB_BYTES: usize = 24_000;
@@ -545,6 +549,101 @@ pub fn decode_nitori_at(data: &[u8]) -> Option<(u32, String, [f64; 3])> {
 }
 
 /// Nitori `id`'s blocks to build: as many as fit in a message, in their order.
+/// The doll a player drives, as their screen shows her.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Remote {
+    pub id: u32,
+    /// She has a Camera Extension: they see through her.
+    pub camera: bool,
+    pub fe: u32,
+    /// The slot of her row she builds from.
+    pub slot: u8,
+    pub row: Vec<Shown>,
+}
+
+pub fn encode_remote(v: Option<&Remote>) -> Vec<u8> {
+    let mut w = Writer(Vec::new());
+    let Some(v) = v else { return w.0 };
+    w.u32(v.id);
+    w.u8(u8::from(v.camera));
+    w.u32(v.fe);
+    w.u8(v.slot);
+    let row = &v.row[..v.row.len().min(64)];
+    w.u16(row.len());
+    for s in row {
+        let (item, count) = s.as_ref().map_or(("", 0), |(i, c)| (i.as_str(), *c));
+        w.str(item);
+        w.u32(count);
+    }
+    w.0
+}
+
+/// What they drive, or None for nothing any more; Err for a message that doesn't read.
+pub fn decode_remote(data: &[u8]) -> Result<Option<Remote>, ()> {
+    if data.is_empty() {
+        return Ok(None);
+    }
+    let mut r = Reader(data);
+    let mut read = || -> Option<Remote> {
+        let (id, camera, fe, slot) = (r.u32()?, r.u8()? != 0, r.u32()?, r.u8()?);
+        let n = r.count(64)?;
+        let row = (0..n).map(|_| Some((r.str()?, r.u32()?)).map(|(i, c)| (c > 0).then_some((i, c)))).collect::<Option<Vec<_>>>()?;
+        Some(Remote { id, camera, fe, slot, row })
+    };
+    read().map(Some).ok_or(())
+}
+
+/// A driver's keys and look, one tick's.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RemoteInput {
+    /// -1 to 1: forward, and to the left.
+    pub forward: i8,
+    pub left: i8,
+    pub jump: bool,
+    pub mine: bool,
+    pub place: bool,
+    pub leave: bool,
+    /// Slots the mouse wheel moved along her row.
+    pub turn: i8,
+    pub yaw: f32,
+    pub pitch: f32,
+}
+
+pub fn encode_remote_input(i: &RemoteInput) -> Vec<u8> {
+    let mut w = Writer(Vec::new());
+    w.u8(i.forward as u8);
+    w.u8(i.left as u8);
+    w.u8([i.jump, i.mine, i.place, i.leave].iter().enumerate().map(|(k, b)| u8::from(*b) << k).sum());
+    w.u8(i.turn as u8);
+    w.f32(i.yaw);
+    w.f32(i.pitch);
+    w.0
+}
+
+/// None for one that doesn't read, or looks nowhere.
+pub fn decode_remote_input(data: &[u8]) -> Option<RemoteInput> {
+    let mut r = Reader(data);
+    let (forward, left) = ((r.u8()? as i8).clamp(-1, 1), (r.u8()? as i8).clamp(-1, 1));
+    let keys = r.u8()?;
+    let turn = (r.u8()? as i8).clamp(-9, 9);
+    let (yaw, pitch) = (r.f32()?, r.f32()?);
+    if !r.0.is_empty() || !yaw.is_finite() || !pitch.is_finite() {
+        return None;
+    }
+    let key = |k: u8| keys & (1 << k) != 0;
+    Some(RemoteInput {
+        forward,
+        left,
+        jump: key(0),
+        mine: key(1),
+        place: key(2),
+        leave: key(3),
+        turn,
+        yaw: yaw.rem_euclid(360.0),
+        pitch: pitch.clamp(-90.0, 90.0),
+    })
+}
+
 pub fn encode_jobs(id: u32, jobs: &[([i32; 3], String)]) -> Vec<u8> {
     let mut size = 0;
     let n = jobs
@@ -726,5 +825,20 @@ mod tests {
         assert_eq!(decode_scroll(&encode_scroll(40)), Some(3));
         assert_eq!(decode_scroll(&[0]), None);
         assert_eq!(decode_scroll(&[1, 2]), None);
+    }
+
+    #[test]
+    fn a_driver_and_their_doll_survive_the_wire() {
+        let v = Remote { id: 9, camera: true, fe: 4200, slot: 3, row: vec![None, Some(("minecraft:stone".into(), 12))] };
+        assert_eq!(decode_remote(&encode_remote(Some(&v))), Ok(Some(v)));
+        assert_eq!(decode_remote(&encode_remote(None)), Ok(None));
+        assert_eq!(decode_remote(&[1, 2]), Err(()));
+        let i = RemoteInput { forward: -1, left: 1, jump: true, mine: false, place: true, leave: false, turn: -2, yaw: 90.0, pitch: -30.0 };
+        assert_eq!(decode_remote_input(&encode_remote_input(&i)), Some(i));
+        // No client pushes her past a walk, or looks nowhere.
+        let fast = RemoteInput { forward: 100, left: -100, turn: 100, pitch: 500.0, ..i };
+        let got = decode_remote_input(&encode_remote_input(&fast)).unwrap();
+        assert_eq!((got.forward, got.left, got.turn, got.pitch), (1, -1, 9, 90.0));
+        assert_eq!(decode_remote_input(&encode_remote_input(&RemoteInput { yaw: f32::NAN, ..i })), None);
     }
 }
