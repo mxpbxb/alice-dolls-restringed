@@ -212,7 +212,7 @@ pub(crate) fn tick(host: &mut dyn ServerHost, players: &[PlayerView]) {
             continue;
         }
         if p.game_mode != 3 && effect_level(host, p.uuid, "minecraft:invisibility").is_none() {
-            // A backpack beside a doll shares the back with her: Kappa Tech draws it.
+            // A backpack beside a doll shares the back with her: the Backpacks mod draws it.
             let shown = |item: &String| item == BACKPACK || crate::doll_for_item(item).is_some();
             drawn.push((p.name.clone(), back.into_iter().map(|(_, item)| item).filter(shown).collect()));
         }
@@ -264,8 +264,8 @@ fn give_effects(host: &mut dyn ServerHost, player: u128, dolls: &[&'static Doll]
 
 // ---- A storage doll's inventory, off your back ----
 
-/// The other worn thing the same key opens: Kappa Tech's, which opens its own.
-const BACKPACK: &str = "kappa_tech:backpack";
+/// The other worn thing the same key opens: the Backpacks mod's, which opens its own.
+const BACKPACK: &str = "horizon_backpacks:backpack";
 
 /// Which of the worn items the key opens: the first that opens, or the last when sneaking.
 fn opened(worn: &[(usize, String)], sneaking: bool) -> Option<&(usize, String)> {
