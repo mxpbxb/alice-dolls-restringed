@@ -558,6 +558,15 @@ fn next_mode(mode: u8) -> u8 {
     }
 }
 
+/// The strong mode an ink sac gives `doll`, if it has one.
+fn strong_mode(name: &str) -> Option<u8> {
+    match name {
+        goals::REIMU => Some(goals::STRONG_PATROL),
+        goals::MARISA => Some(goals::STRONG_RIDE),
+        _ => None,
+    }
+}
+
 fn mode_name(mode: u8) -> &'static str {
     match mode {
         goals::PATROL => "Patrol mode",
@@ -568,6 +577,8 @@ fn mode_name(mode: u8) -> &'static str {
         goals::GIGA => "Giga quarry: a 20x20 pit, down to bedrock",
         goals::BLOOM => "Secret mode: free bonemeal, and her wheat baked into bread",
         goals::SNIPE => "Secret mode: twice the damage, at anything within 128 blocks",
+        goals::STRONG_PATROL => "Secret mode: on patrol, with twice the damage and sight",
+        goals::STRONG_RIDE => "Secret mode: on your head, with twice the damage and range",
         _ => "Standby mode",
     }
 }
@@ -2077,7 +2088,7 @@ fn riding_ayas(host: &mut dyn ServerHost, owner: u128) -> u32 {
             continue;
         }
         let d = DOLL.get(host, holder).unwrap_or_default();
-        if d.enabled && d.mode == goals::RIDE && d.owner == owner {
+        if d.enabled && goals::base_mode(d.mode) == goals::RIDE && d.owner == owner {
             n += 1;
         }
     }
@@ -2211,7 +2222,7 @@ const A_CANCEL: usize = 9 + 4;
 
 /// What a doll is doing, in a word or two, as Alice's panel shows it.
 fn doing(mode: u8) -> &'static str {
-    match mode {
+    match goals::base_mode(mode) {
         goals::STANDBY => "Standby",
         goals::PATROL => "Patrol",
         goals::FOLLOW => "Follow",
@@ -2757,7 +2768,7 @@ impl Mod {
         }
         // A lever or any redstone signal on it switches it off.
         let anchor = anchor.filter(|&p| level.best_neighbor_signal(host, p).is_some_and(|signal| signal == 0) && d2(p) <= ANCHOR_RANGE * ANCHOR_RANGE);
-        let patrol = data.enabled && data.mode == goals::PATROL;
+        let patrol = data.enabled && goals::base_mode(data.mode) == goals::PATROL;
         let nitori = doll_of(host, id).is_some_and(|d| d.name == goals::NITORI);
         // Nitori's home is a Doll Charger beside her anchor, where there is one: she stands on it.
         let home = |host: &mut dyn ServerHost, p: [i32; 3]| {
@@ -3080,6 +3091,21 @@ impl Mod {
         if sneaking && held == Some("minecraft:ink_sac") && name == goals::PATCHOULI {
             data.mode = if data.mode == goals::SNIPE { goals::STANDBY } else { goals::SNIPE };
             data.enabled = true;
+            say(host, id, &data, 1, mode_name(data.mode));
+            click(host, id);
+            tell_state(id, &data);
+            let _ = DOLL.set(host, holder, data);
+            return Flow::Cancel;
+        }
+        // Reimu's and Marisa's: patrol, and the head, at twice the strength.
+        if sneaking && held == Some("minecraft:ink_sac") && let Some(strong) = strong_mode(name) {
+            data.mode = if data.mode == strong { goals::STANDBY } else { strong };
+            data.enabled = true;
+            if data.mode == goals::STRONG_PATROL
+                && let Some(at) = host.entity(id).and_then(|e| e.position(host))
+            {
+                data.anchor = nearest_anchor(&player.dimension, player.uuid, at);
+            }
             say(host, id, &data, 1, mode_name(data.mode));
             click(host, id);
             tell_state(id, &data);
@@ -5381,7 +5407,7 @@ impl Hooks for Mod {
                 Box::new(move |_: &Mod, host: &mut dyn ServerHost| {
                     let data = DOLL.get(host, Holder::Entity(from)).unwrap_or_default();
                     // On its owner's head, a doll keeps its reports to itself: only what must be said is.
-                    if data.mode == goals::RIDE && level > 0 {
+                    if goals::base_mode(data.mode) == goals::RIDE && level > 0 {
                         return;
                     }
                     say(host, from, &data, level, &text);
@@ -5701,7 +5727,7 @@ impl Hooks for Mod {
         }
         // Aya on her owner's head: two levels of Speed for each Aya riding them (two Ayas, Speed IV).
         // Patchouli on her owner's head: Slowness while she rides.
-        let riding_name = known(id).map(|k| k.doll.name).filter(|_| data.enabled && data.mode == goals::RIDE);
+        let riding_name = known(id).map(|k| k.doll.name).filter(|_| data.enabled && goals::base_mode(data.mode) == goals::RIDE);
         let due_now = host.entity(id).is_some_and(|_| ANCHOR_TICKS.lock().is_ok_and(|t| t.get(&id).copied().unwrap_or(0) == 0));
         if riding_name == Some(goals::AYA) && due_now {
             let ayas = riding_ayas(host, data.owner);
@@ -5804,7 +5830,7 @@ impl Hooks for Mod {
         }
         // Every doll at work picks up what is dropped around it, but Yukari.
         let yukari = known(id).is_some_and(|k| k.doll.name == goals::YUKARI);
-        if !yukari && data.enabled && matches!(data.mode, goals::PATROL | goals::FOLLOW | goals::SECRET | goals::SECRET_ALL | goals::GIGA | goals::BLOOM) {
+        if !yukari && data.enabled && matches!(goals::base_mode(data.mode), goals::PATROL | goals::FOLLOW | goals::SECRET | goals::SECRET_ALL | goals::GIGA | goals::BLOOM) {
             // Russia and Moscow: round the doll they follow too, when it is here.
             let around = if moscow || russia {
                 UUIDS
@@ -6045,7 +6071,7 @@ impl Hooks for Mod {
                 continue;
             }
             let data = DOLL.get(host, holder).unwrap_or_default();
-            if !data.enabled || !matches!(data.mode, goals::FOLLOW | goals::RIDE) {
+            if !data.enabled || !matches!(goals::base_mode(data.mode), goals::FOLLOW | goals::RIDE) {
                 continue;
             }
             let a = f64::from(n) * 2.4;
@@ -6768,6 +6794,19 @@ mod tests {
         assert_eq!(next_mode(goals::PATROL), goals::FOLLOW);
         assert_eq!(next_mode(goals::FOLLOW), goals::RIDE);
         assert_eq!(next_mode(goals::RIDE), goals::STANDBY);
+        // The strong modes work as patrol and riding, at twice the strength while the doll is on.
+        assert_eq!(strong_mode(goals::REIMU).map(goals::base_mode), Some(goals::PATROL));
+        assert_eq!(strong_mode(goals::MARISA).map(goals::base_mode), Some(goals::RIDE));
+        assert_eq!(strong_mode(goals::PATCHOULI), None);
+        assert_eq!((next_mode(goals::STRONG_PATROL), next_mode(goals::STRONG_RIDE)), (goals::STANDBY, goals::STANDBY));
+        let id = 9_870_001;
+        goals::set_state(id, goals::RIDE, true, 1);
+        assert_eq!((goals::riding(id), goals::strength(id)), (true, 1.0));
+        goals::set_state(id, goals::STRONG_RIDE, true, 1);
+        assert_eq!((goals::riding(id), goals::strength(id)), (true, 2.0));
+        goals::set_state(id, goals::STRONG_RIDE, false, 1);
+        assert_eq!((goals::riding(id), goals::strength(id)), (false, 1.0));
+        goals::STATES.lock().unwrap().remove(&id);
     }
 
     #[test]

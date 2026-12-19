@@ -84,6 +84,25 @@ pub const SECRET: u8 = 4;
 /// Its second step: every ore, not only diamonds and ancient debris.
 pub const SECRET_ALL: u8 = 5;
 
+/// Reimu's other mode: patrol, at twice the damage and twice the sight.
+pub const STRONG_PATROL: u8 = 9;
+/// Marisa's other mode: on the head, at twice the damage and twice the range and sight.
+pub const STRONG_RIDE: u8 = 10;
+
+/// The everyday mode that `mode` works as: the strong ones are patrol and riding, and more.
+pub fn base_mode(mode: u8) -> u8 {
+    match mode {
+        STRONG_PATROL => PATROL,
+        STRONG_RIDE => RIDE,
+        _ => mode,
+    }
+}
+
+/// How many times its usual damage, range and sight doll `id` has: two in a strong mode.
+pub fn strength(id: u32) -> f64 {
+    if state(id).is_some_and(|s| s.enabled && s.strong) { 2.0 } else { 1.0 }
+}
+
 pub const FOLLOW_START: f64 = 3.0;
 pub const FOLLOW_STOP: f64 = 1.5;
 pub const TELEPORT_FROM: f64 = 12.0;
@@ -109,7 +128,9 @@ pub const SPEED_SCALE: f64 = 1.35;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DollState {
+    /// Its everyday mode (`base_mode`), and whether it is the strong kind of it.
     pub mode: u8,
+    pub strong: bool,
     pub enabled: bool,
     /// The owner's UUID.
     pub owner: u128,
@@ -130,7 +151,7 @@ pub static SHEARED: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 /// The api crate's word on a doll. A mob is only a doll once this has named it.
 pub fn set_state(id: u32, mode: u8, enabled: bool, owner: u128) {
     if let Ok(mut states) = STATES.lock() {
-        states.insert(id, DollState { mode, enabled, owner });
+        states.insert(id, DollState { mode: base_mode(mode), strong: base_mode(mode) != mode, enabled, owner });
     }
 }
 

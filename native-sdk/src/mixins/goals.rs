@@ -613,10 +613,15 @@ fn pos(s: &Seen) -> [f64; 3] {
 
 /// The box the original searched: `boundingBox.expand(range, height, range)`.
 fn noticed(from: [f64; 3], s: &Seen) -> bool {
+    noticed_at(from, s, 1.0)
+}
+
+/// [`noticed`], `times` as far.
+fn noticed_at(from: [f64; 3], s: &Seen, times: f64) -> bool {
     s.alive
-        && (s.position.x - from[0]).abs() <= SEARCH_RANGE
-        && (s.position.y - from[1]).abs() <= SEARCH_HEIGHT
-        && (s.position.z - from[2]).abs() <= SEARCH_RANGE
+        && (s.position.x - from[0]).abs() <= SEARCH_RANGE * times
+        && (s.position.y - from[1]).abs() <= SEARCH_HEIGHT * times
+        && (s.position.z - from[2]).abs() <= SEARCH_RANGE * times
 }
 
 fn here(m: &Mob) -> [f64; 3] {
@@ -625,10 +630,10 @@ fn here(m: &Mob) -> [f64; 3] {
 
 /// The nearest noticed mob that passes `wanted`.
 fn nearest(m: &Mob, cx: &Cx, wanted: impl Fn(&Seen) -> bool) -> Option<u32> {
-    let from = here(m);
+    let (from, times) = (here(m), strength(m.id));
     cx.w.others
         .iter()
-        .filter(|s| s.id != m.id && noticed(from, s) && wanted(s))
+        .filter(|s| s.id != m.id && noticed_at(from, s, times) && wanted(s))
         .min_by(|a, b| distance_sqr(m, pos(a)).total_cmp(&distance_sqr(m, pos(b))))
         .map(|s| s.id)
 }
@@ -840,14 +845,14 @@ fn player_foe(m: &Mob, w: &MobWorld) -> Option<(u128, OwnerSeen)> {
 /// [`player_foe`] among `foes`.
 fn player_foe_among(m: &Mob, w: &MobWorld, foes: Vec<Foe>) -> Option<(u128, OwnerSeen)> {
     let here_dim = world_dimension(w);
-    let from = here(m);
+    let (from, times) = (here(m), strength(m.id));
     let players = OWNERS.lock().ok()?;
     foes.into_iter().find_map(|f| {
         let Foe::Player(p) = f else { return None };
         let o = players.get(&p).copied()?;
-        let close = (o.position[0] - from[0]).abs() <= SEARCH_RANGE
-            && (o.position[1] - from[1]).abs() <= SEARCH_HEIGHT
-            && (o.position[2] - from[2]).abs() <= SEARCH_RANGE;
+        let close = (o.position[0] - from[0]).abs() <= SEARCH_RANGE * times
+            && (o.position[1] - from[1]).abs() <= SEARCH_HEIGHT * times
+            && (o.position[2] - from[2]).abs() <= SEARCH_RANGE * times;
         (o.dimension == here_dim && !o.spectator && close).then_some((p, o))
     })
 }
@@ -876,9 +881,10 @@ struct DollAttack {
 }
 
 fn near_owner(m: &Mob, cx: &Cx, s: &Seen) -> bool {
+    let guard = OWNER_GUARD * strength(m.id);
     owner_position(m, cx).is_some_and(|p| {
         let (dx, dy, dz) = (s.position.x - p[0], s.position.y - p[1], s.position.z - p[2]);
-        dx * dx + dy * dy + dz * dz <= OWNER_GUARD * OWNER_GUARD
+        dx * dx + dy * dy + dz * dz <= guard * guard
     })
 }
 
@@ -2125,7 +2131,7 @@ impl Danmaku {
         self.hit = BEAM_EVERY;
         if !is_doll(target) {
             // DamageSource.causePlayerDamage(owner): the kill is the owner's.
-            cx.events.push(MobEvent::AttackMob { target, amount: attack(m.id, BEAM_DAMAGE), source: Damage::player(here(m)) });
+            cx.events.push(MobEvent::AttackMob { target, amount: attack(m.id, BEAM_DAMAGE) * strength(m.id) as f32, source: Damage::player(here(m)) });
             worked(m.id);
         }
         cx.events.push(MobEvent::ParticleAt { kind: "flash", at: aim, velocity: [0.0; 3] });
@@ -2169,7 +2175,7 @@ impl Danmaku {
     }
     fn fly(&mut self, m: &Mob, cx: &mut Cx) {
         let (speed, damage, color, sparkle) = self.shot.look();
-        let damage = attack(m.id, damage);
+        let damage = attack(m.id, damage) * strength(m.id) as f32;
         let mut drawn = Vec::new();
         let from = here(m);
         let id = m.id;
@@ -2230,12 +2236,12 @@ impl Goal for Danmaku {
             return false;
         }
         self.last_scan = cx.w.game_time;
-        let from = here(m);
+        let (from, times) = (here(m), strength(m.id));
         // Whatever is attacking it comes first.
         self.target = my_attacker(m, cx).or_else(|| {
             cx.w.others
                 .iter()
-                .filter(|s| s.id != m.id && noticed(from, s) && Self::wanted(m, cx, s))
+                .filter(|s| s.id != m.id && noticed_at(from, s, times) && Self::wanted(m, cx, s))
                 .min_by(|a, b| distance_sqr(m, pos(a)).total_cmp(&distance_sqr(m, pos(b))))
                 .map(|s| s.id)
         });
@@ -2300,7 +2306,7 @@ impl Goal for Danmaku {
                         m.nav_stop();
                     }
                 }
-                if sees && distance_sqr(m, at) <= BEAM_RANGE * BEAM_RANGE {
+                if sees && distance_sqr(m, at) <= (BEAM_RANGE * strength(m.id)).powi(2) {
                     self.beam(m, cx, id, aim);
                 } else {
                     set_beam(m.id, None);
