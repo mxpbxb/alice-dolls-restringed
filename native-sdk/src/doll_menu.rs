@@ -37,9 +37,9 @@ static STAND_OF: LazyLock<Mutex<HashMap<u128, (String, u32, i32)>>> = LazyLock::
 /// stand's own doll data, journaled as a doll's are, and written back to the ender chest each
 /// tick and when the screen closes.
 static STAND_ENDER: LazyLock<Mutex<HashMap<u32, u128>>> = LazyLock::new(Default::default);
-const STAND_TAG: &str = "alice_dolls_menu";
+pub(crate) const STAND_TAG: &str = "alice_dolls_menu";
 
-fn stand_nbt() -> Compound {
+pub(crate) fn stand_nbt() -> Compound {
     [
         ("Invisible".into(), Tag::Byte(1)),
         ("Marker".into(), Tag::Byte(1)),
@@ -146,6 +146,11 @@ pub(crate) fn release(host: &mut dyn ServerHost, player: u128, window: Option<i3
         entity.remove(host, mod_api::RemovalReason::Discarded);
     }
     ender
+}
+
+/// Whether some open screen is backed by doll `doll`.
+pub(crate) fn backs(doll: u32) -> bool {
+    STAND_FOR.lock().is_ok_and(|s| s.values().any(|d| *d == doll))
 }
 
 /// A new stand-in for doll `doll`, at it, for `player`'s menu.
@@ -359,7 +364,7 @@ impl ResourceHandler<ItemResource> for DollInventory {
         if inserted == 0 { return 0; }
         candidate.count = count + inserted;
         *slot = Some(candidate);
-        if DOLL.set(host, self.holder(), data).is_ok() { inserted } else { 0 }
+        if crate::worn::save(host, self.holder(), data) { inserted } else { 0 }
     }
 
     fn extract(
@@ -381,7 +386,7 @@ impl ResourceHandler<ItemResource> for DollInventory {
         if stack.count == 0 {
             *slot = None;
         }
-        if DOLL.set(host, self.holder(), data).is_ok() { extracted } else { 0 }
+        if crate::worn::save(host, self.holder(), data) { extracted } else { 0 }
     }
 }
 
@@ -479,7 +484,7 @@ pub(crate) fn big_click(
                 empty => *empty = Some(DollStack { count: put, ..moving.clone() }),
             }
         }
-        return DOLL.set(host, holder, data).is_ok();
+        return crate::worn::save(host, holder, data);
     }
     let d = offset + slot;
     if slot >= view || !plain_slot(total, d) {
@@ -533,5 +538,5 @@ pub(crate) fn big_click(
             }
         }
     }
-    DOLL.set(host, holder, data).is_ok()
+    crate::worn::save(host, holder, data)
 }

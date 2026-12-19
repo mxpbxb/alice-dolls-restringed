@@ -23,6 +23,7 @@ mod joon_play;
 mod joon_ui;
 mod horizonmatica;
 mod nitori;
+mod worn;
 mod players;
 pub mod stacks;
 pub mod goals;
@@ -1654,6 +1655,9 @@ fn store_some(items: &mut [Option<ItemStack>], stack: &ItemStack, max: u32) -> u
 /// block across and 2.75 tall, not the small box it stands on.
 /// Whether `player` wears an Eirin doll on their head, its AI on.
 fn wears_eirin(player: u128) -> bool {
+    if worn::wears(player, goals::EIRIN) {
+        return true;
+    }
     goals::riders().into_iter().any(|id| known(id).is_some_and(|k| k.owner == player && k.doll.name == goals::EIRIN))
 }
 
@@ -1661,7 +1665,9 @@ fn add_riding_effect(host: &mut dyn ServerHost, owner: u128, effect: &str, ampli
     let Some(player) = host.player(owner) else { return };
     let Some(living) = host.living(player.entity()) else { return };
     let Some(key) = host.effect_key(effect) else { return };
-    living.add_effect(host, &mod_api::ActiveEffect::new(key, 60, amplifier, true, false, false));
+    // The mod's own effects show their icon, as nothing else tells of them.
+    let icon = effect.starts_with("alice_dolls_native:");
+    living.add_effect(host, &mod_api::ActiveEffect::new(key, 60, amplifier, true, false, icon));
 }
 
 fn entity_in_level(host: &dyn Host, dimension: &str, id: u32) -> Option<mod_api::EntityRef> {
@@ -1981,6 +1987,11 @@ fn on_doll_screen(host: &dyn ClientHost, screen: &mod_api::ScreenView<'_>) -> bo
     screen.menu.is_some_and(|menu| menu.starts_with("alice_dolls_native:inventory_"))
         && screen.title.is_some_and(|t| host.text_string(t).ok().as_deref() == Some(view.title.as_str()))
 }
+/// The key that opens the storage doll on your back.
+const BACK_KEY: &str = "open_back";
+/// What each player wears on their back, by the player's name, as the server last said: the dolls,
+/// and none for a backpack beside one.
+static CLIENT_WORN: LazyLock<Mutex<HashMap<String, Vec<Option<&'static Doll>>>>> = LazyLock::new(Default::default);
 /// Wheel turns over a doll screen on this client, not yet sent to the server.
 static CLIENT_SCROLL: Mutex<i32> = Mutex::new(0);
 
@@ -2048,12 +2059,18 @@ const PRIZE_FAVOUR: u32 = 10;
 const AYA_SPEED_MAX: u8 = 9;
 
 /// How many of `owner`'s Aya dolls are riding them now.
+/// The Speed amplifier of `ayas` Ayas: two levels each.
+fn aya_speed(ayas: u32) -> i32 {
+    i32::from(u8::try_from(ayas.max(1) * 2 - 1).unwrap_or(u8::MAX).min(AYA_SPEED_MAX))
+}
+
+/// How many Ayas ride `owner`'s head, with those on their back counted twice.
 fn riding_ayas(host: &mut dyn ServerHost, owner: u128) -> u32 {
     let ayas: Vec<u32> = KNOWN
         .lock()
         .map(|k| k.iter().filter(|(_, k)| k.owner == owner && k.doll.name == goals::AYA).map(|(id, _)| *id).collect())
         .unwrap_or_default();
-    let mut n = 0;
+    let mut n = worn::back_ayas(owner);
     for id in ayas {
         let holder = Holder::Entity(id);
         if host.entity(id).is_none() || !DOLL.has(host, holder).unwrap_or(false) {
@@ -3700,7 +3717,9 @@ impl Mod {
         }
         let already = OPEN.lock().is_ok_and(|open| open.contains_key(&player));
         let has_data = DOLL.has(host, holder).unwrap_or(false);
-        if already || goals::chest_open().is_some() || !has_data {
+        // One on a player's back has no jobs to hold still for its screen.
+        let carried = worn::carried(id).is_some();
+        if already || (goals::chest_open().is_some() && !carried) || !has_data {
             debug(host, &format!(
                 "inventory {id}: not opened (screen already open {already}, doll held open {:?}, doll data {has_data})",
                 goals::chest_open()
@@ -3752,6 +3771,9 @@ impl Mod {
         }
         if let Ok(mut views) = MENU_VIEWS.lock() {
             views.insert(player, net::Menu { title, total: size, offset, view, empty: vec![false; view], switch_window: switch.then_some(window), big: Vec::new(), big_clicks: true });
+        }
+        if carried {
+            return;
         }
         goals::set_chest_open(Some(id));
         if let Some(doll) = doll_of(host, id) {
@@ -4293,6 +4315,16 @@ fn receive_doll_packet(channel: &str, data: &[u8]) {
                 *c = menu;
             }
         }
+        net::WORN => {
+            if let Some(worn) = net::decode_worn(data)
+                && let Ok(mut c) = CLIENT_WORN.lock()
+            {
+                *c = worn
+                    .into_iter()
+                    .map(|(player, items)| (player, items.iter().map(|i| doll_for_item(i)).collect()))
+                    .collect();
+            }
+        }
         net::JOON => joon_ui::receive(data),
         net::NITORI_AT => nitori::receive_at(data),
         net::NITORI_FE => {
@@ -4333,6 +4365,10 @@ impl mod_api::IPayloadHandler for DollPacket {
                 && enders.len() < 64
             {
                 enders.push(player.uuid());
+            }
+        } else if self.0 == net::OPEN_BACK {
+            if let Ok(player) = context.player() {
+                worn::ask(player.uuid());
             }
         } else if self.0 == net::BIG_CLICK {
             if let Ok(player) = context.player()
@@ -4481,6 +4517,11 @@ fn handled(result: Flow) -> Option<InteractionResult> {
 impl Hooks for Mod {
     fn register(&self, reg: &mut dyn mod_api::Registrar, _: &mod_api::RegistrationContext) {
         doll_menu::register(reg);
+        reg.register_key_mapping(
+            mod_api::KeyRegistration::new(BACK_KEY, "key.keyboard.n")
+                .label("key.alice_dolls_native.open_back")
+                .context(mod_api::KeyConflictContext::InGame),
+        );
         for doll in DOLLS.iter() {
             let item = reg.item_key(doll.item);
             reg.item_part(item, DollItem);
@@ -4509,6 +4550,9 @@ impl Hooks for Mod {
         for channel in [net::FX, net::MENU, net::PHOTO] {
             payloads.play_to_client(mod_api::PayloadId(channel.into()), Some(std::sync::Arc::new(DollPacket(channel))));
         }
+        // What is worn on the back: optional both ways, so a client without it still joins.
+        payloads.optional().play_to_client(mod_api::PayloadId(net::WORN.into()), Some(std::sync::Arc::new(DollPacket(net::WORN))));
+        payloads.optional().play_to_server(mod_api::PayloadId(net::OPEN_BACK.into()), std::sync::Arc::new(DollPacket(net::OPEN_BACK)));
         // Joon's screens: optional, so a client without it still joins.
         payloads.optional().play_to_client(mod_api::PayloadId(net::JOON.into()), Some(std::sync::Arc::new(DollPacket(net::JOON))));
         payloads.optional().play_to_server(mod_api::PayloadId(net::JOON_ACT.into()), std::sync::Arc::new(DollPacket(net::JOON_ACT)));
@@ -4819,6 +4863,9 @@ impl Hooks for Mod {
         for (slot, right, shift) in clicks {
             let _ = host.send_payload_to_server(&mod_api::PayloadId(net::BIG_CLICK.into()), mod_api::PayloadBytes(net::encode_big_click(slot, right, shift)));
         }
+        if host.consume_click("alice_dolls_native", BACK_KEY) {
+            let _ = host.send_payload_to_server(&mod_api::PayloadId(net::OPEN_BACK.into()), mod_api::PayloadBytes(Vec::new()));
+        }
         if CLIENT_ENDER.swap(false, std::sync::atomic::Ordering::Relaxed) {
             let _ = host.send_payload_to_server(&mod_api::PayloadId(net::ENDER.into()), mod_api::PayloadBytes(Vec::new()));
         }
@@ -4986,14 +5033,16 @@ impl Hooks for Mod {
             {
                 views.remove(&event.uuid);
             }
-            goals::set_chest_open(None);
+            if inventory.is_some_and(|id| worn::carried(id).is_none()) {
+                goals::set_chest_open(None);
+            }
         }
         if doll_menu::release(host, event.uuid, Some(event.window))
             && let Ok(mut views) = MENU_VIEWS.lock()
         {
             views.remove(&event.uuid);
         }
-        if let Some(id) = inventory.or(bauble) {
+        if let Some(id) = inventory.or(bauble).filter(|id| worn::carried(*id).is_none()) {
             if let Ok(data) = DOLL.get(host, Holder::Entity(id)) {
                 goals::put_inventory(id, data.items.clone());
                 goals::set_baubles(id, worn_names(&data.baubles));
@@ -5166,6 +5215,7 @@ impl Hooks for Mod {
         self.joon_tick(host);
         self.nitori_tick(host);
         self.send_fx(host, &players);
+        worn::tick(host, &players);
         // Doll screens: each viewer's client told of theirs when it changes, and when it closes.
         count_big(host);
         let views: HashMap<u128, Vec<u8>> =
@@ -5224,9 +5274,50 @@ impl Hooks for Mod {
         event.listened = true;
     }
 
+    /// The storage doll on a player's back, opened in their own tick, when their level is in place.
+    fn player_tick_post(&self, host: HostSide<'_>, event: &mut mod_api::PlayerTickPostEvent) {
+        let HostSide::Server(host) = host else { return };
+        if let Some(id) = worn::player_tick(host, event.player) {
+            self.open_inventory(host, event.player.uuid(), id);
+        }
+    }
+
+    /// A menu's stand that a crash left behind goes as it loads.
+    fn entity_join_level(&self, host: &mut dyn ServerHost, event: &mut mod_api::EntityJoinLevelEvent<'_>) -> Flow {
+        let stale = event.loaded_from_disk
+            && event.kind == "minecraft:armor_stand"
+            && host
+                .entity(event.entity)
+                .and_then(|e| e.tags(host))
+                .is_some_and(|tags| tags.iter().any(|tag| tag == doll_menu::STAND_TAG));
+        if stale { Flow::Cancel } else { Flow::Continue }
+    }
+
+    /// A Germany Doll's help with wood.
+    fn player_break_speed(&self, host: HostSide<'_>, event: &mut mod_api::PlayerBreakSpeedEvent) -> Flow {
+        worn::break_speed(host, event);
+        Flow::Continue
+    }
+
+    /// The dolls a player wears, on their back.
+    fn render_player_post(&self, host: &dyn ClientHost, event: &mut mod_api::RenderPlayerPostEvent<'_>) {
+        let Some(dolls) = CLIENT_WORN.lock().ok().and_then(|w| w.get(event.who.name).cloned()) else { return };
+        let body = event.parts.and_then(|p| p.get(mod_api::HumanoidPart::Body)).map(|p| p.pose);
+        let many = dolls.len();
+        for (i, doll) in dolls.into_iter().enumerate() {
+            if let Some(doll) = doll {
+                model::draw_worn(host, event.player, event.draw, doll, body, i, many);
+            }
+        }
+    }
+
     /// Tells the goals each doll's state, and passes on what the dolls said.
     fn entity_tick_post(&self, host: &mut dyn ServerHost, event: &mut EntityTickPostEvent<'_>) {
         doll_menu::tick_ender(host, event.entity);
+        // A worn doll's carrier does what waited for it, as a doll does in its tick.
+        if event.kind == "minecraft:armor_stand" && worn::stand_tick(host, event.entity) {
+            self.run_later(host, event.entity);
+        }
         if let Some(level) = host.entity(event.entity).and_then(|entity| entity.level(host))
             && let Ok(mut pending) = TRAMPLES.lock()
         {
@@ -5302,7 +5393,8 @@ impl Hooks for Mod {
         let enders: Vec<u128> = ENDERS.lock().map(|mut e| std::mem::take(&mut *e)).unwrap_or_default();
         for player in enders {
             let Some((doll, _)) = OPEN.lock().ok().and_then(|o| o.get(&player).copied()) else { continue };
-            let mine = known(doll).is_some_and(|k| k.doll.name == goals::MOSCOW && k.owner == player);
+            let mine = known(doll).is_some_and(|k| k.doll.name == goals::MOSCOW && k.owner == player)
+                || (worn::carried(doll) == Some(player) && doll_of(host, doll).is_some_and(|d| d.name == goals::MOSCOW));
             if mine {
                 self.at_doll(host, doll, ORDER_WAIT, Box::new(move |m: &Mod, host: &mut dyn ServerHost| m.open_ender(host, player, doll)));
             }
@@ -5480,6 +5572,16 @@ impl Hooks for Mod {
         // A broom (Magic Brooms) is a player's mount: no doll shoots it.
         if event.kind.starts_with("horizon_magic_brooms:") {
             goals::spare_mount(event.entity);
+            // Who is on it: Patchouli may shoot another player's.
+            let riders = host.entity(event.entity).and_then(|e| e.passengers(host)).unwrap_or_default();
+            let rider = PLAYER_IDS.lock().ok().and_then(|ids| riders.iter().find_map(|r| ids.get(&r.id()).copied()));
+            goals::set_rider(event.entity, rider);
+            if goals::take_struck(event.entity)
+                && let Some(broom) = host.entity(event.entity)
+                && broom.eject_passengers(host)
+            {
+                goals::set_rider(event.entity, None);
+            }
         }
         if event.kind == LEGACY_KIND {
             self.convert_legacy(host, event.entity);
@@ -5602,9 +5704,8 @@ impl Hooks for Mod {
         let riding_name = known(id).map(|k| k.doll.name).filter(|_| data.enabled && data.mode == goals::RIDE);
         let due_now = host.entity(id).is_some_and(|_| ANCHOR_TICKS.lock().is_ok_and(|t| t.get(&id).copied().unwrap_or(0) == 0));
         if riding_name == Some(goals::AYA) && due_now {
-            let ayas = riding_ayas(host, data.owner).max(1);
-            let amplifier = u8::try_from(ayas * 2 - 1).unwrap_or(u8::MAX).min(AYA_SPEED_MAX);
-            add_riding_effect(host, data.owner, "minecraft:speed", i32::from(amplifier));
+            let ayas = riding_ayas(host, data.owner);
+            add_riding_effect(host, data.owner, "minecraft:speed", aya_speed(ayas));
         }
         // Eirin on her owner's head: Regeneration II while she rides.
         if riding_name == Some(goals::EIRIN) && due_now {
@@ -5612,6 +5713,10 @@ impl Hooks for Mod {
         }
         if riding_name == Some(goals::PATCHOULI) && due_now {
             add_riding_effect(host, data.owner, "minecraft:slowness", 0);
+        }
+        // What the others give from there: Haste, Strength, and the mod's own two.
+        if due_now && let Some((effect, amplifier)) = riding_name.and_then(worn::gift) {
+            add_riding_effect(host, data.owner, effect, amplifier);
         }
         let viewer = OPEN.lock().ok().and_then(|o| o.iter().find(|(_, (d, _))| *d == id).map(|(p, _)| *p));
         if let Some(player) = viewer
@@ -5808,6 +5913,19 @@ impl Hooks for Mod {
                 goals::heal_player(victim, amount);
             }
             return Flow::Cancel;
+        }
+        // Danmaku Power: a player's danmaku and magic hit harder. (Not a shot that does no harm, as a
+        // snowball's, nor what they do to themselves.)
+        if event.entity != event.source.causing
+            && event.container.new_damage() > 0.0
+            && let Ok(striker) = u32::try_from(event.source.causing)
+            && let Some(striker) = PLAYER_IDS.lock().ok().and_then(|ids| ids.get(&striker).copied())
+        {
+            let bonus = worn::danmaku_bonus(striker, event.source.damage_type);
+            if bonus > 0.0 {
+                let harm = event.container.new_damage();
+                event.container.set_new_damage(harm + bonus);
+            }
         }
         remember_attack(event);
         // No doll suffocates: one on its owner's head in a low tunnel, or digging, is inside a block.
@@ -6061,8 +6179,18 @@ impl Hooks for Mod {
 
 /// How far off a doll's love meter shows without looking at it, in blocks.
 const METER_RANGE: f64 = 6.0;
-/// The meter's height above a doll's feet, in blocks.
-const METER_HEIGHT: f32 = 1.35;
+/// The gap between the top of a doll's model and the bottom of the letters, in blocks, and how big a
+/// pixel of them is.
+const METER_GAP: f32 = 0.1;
+const METER_SCALE: f32 = 0.025;
+/// How tall the letters are, in their own pixels.
+const METER_TEXT: f32 = 9.0;
+
+/// How high above its feet the top of a doll's letters is: they stand on top of its model's head, hat
+/// and all, whatever its hitbox.
+fn meter_height(doll: &Doll) -> f32 {
+    model::measure(&doll.look).head + METER_GAP + METER_TEXT * METER_SCALE
+}
 
 /// The love meter a doll's name tag showed, drawn as vanilla draws a name tag: over its head,
 /// facing the camera, when it is looked at or near.
@@ -6082,11 +6210,11 @@ fn draw_favour_meter(host: &dyn ClientHost, event: &mut RenderLivingPreEvent<'_>
     let text = Text::literal(favour_tag(doll.name, level, into, need) + &health_tag(health, max));
     let draw = &mut *event.draw;
     draw.push();
-    draw.translate([0.0, METER_HEIGHT, 0.0]);
+    draw.translate([0.0, meter_height(doll), 0.0]);
     // The pose is turned with the body; turn the letters back to face the camera.
     draw.rotate_about([0.0, 1.0, 0.0], event.entity.body_yaw - camera.yaw - 180.0, [0.0; 3]);
     draw.rotate_about([1.0, 0.0, 0.0], -camera.pitch, [0.0; 3]);
-    draw.scale([0.025, -0.025, 0.025]);
+    draw.scale([METER_SCALE, -METER_SCALE, METER_SCALE]);
     let width = draw.text_width(&text).unwrap_or(0.0);
     let _ = draw.text(&text, [-width / 2.0, 0.0], 0xFF_FF_FF, false, Some(0));
     draw.pop();
@@ -6095,6 +6223,37 @@ fn draw_favour_meter(host: &dyn ClientHost, event: &mut RenderLivingPreEvent<'_>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_name_stands_on_top_of_each_dolls_model() {
+        for doll in DOLLS.iter() {
+            let bottom = meter_height(doll) - METER_TEXT * METER_SCALE;
+            let head = model::measure(&doll.look).head;
+            assert!((bottom - head - METER_GAP).abs() < 1e-5, "{}", doll.name);
+            println!("{} {head}", doll.name);
+            assert!(if is_goliath(doll.name) { head > 2.5 } else { (0.8..2.2).contains(&head) }, "{} {head}", doll.name);
+        }
+    }
+
+    #[test]
+    fn a_mount_is_anothers_only_while_another_player_rides_it() {
+        let broom = 4_000_000_001;
+        assert!(!goals::ridden_by_other(broom, 1));
+        goals::set_rider(broom, Some(2));
+        assert!(goals::ridden_by_other(broom, 1));
+        assert!(!goals::ridden_by_other(broom, 2));
+        goals::set_rider(broom, None);
+        assert!(!goals::ridden_by_other(broom, 1));
+        // A struck one throws its rider once.
+        goals::strike_mount(broom);
+        assert!(goals::take_struck(broom) && !goals::take_struck(broom));
+    }
+
+    #[test]
+    fn ayas_on_the_back_count_twice() {
+        assert_eq!([1, 2, 3, 4].map(aya_speed), [1, 3, 5, 7]);
+        assert_eq!(aya_speed(40), i32::from(AYA_SPEED_MAX));
+    }
 
     #[test]
     fn structure_addon_rock_is_voided_like_stone() {

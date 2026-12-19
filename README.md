@@ -60,6 +60,24 @@ your head stays out of your view in first person and keeps its reports to itself
 protect you too (the fire bauble from lava and fire). When you respawn, the dolls that were following
 you or on your head come back to you.
 
+### On your head or your back
+
+Any doll can also be worn as an item in [Curios Horizon](https://playhorizon.dev/mods/curios-horizon)'s
+back slots, where she shows on your back, made smaller to fit if she is too big. From your head or
+your back, some dolls help you:
+
+| Doll | On your head | On your back |
+|---|---|---|
+| Horai, Diamond Horai, Netherite Horai | Haste I, II, III | the same |
+| Shanghai, Goliath, Netherite Goliath | Strength I | the same |
+| Germany | Lumberjack: Haste III, on wood only | the same |
+| Marisa, Reimu, Patchouli | Danmaku Power: your danmaku, magic and character skills do 3 more damage, as Strength does for melee (Patchouli also slows you) | the same, and no slowness |
+| Eirin | Regeneration II | Regeneration IV |
+| Aya | Speed II, and two levels more for each other Aya | counts as two Ayas |
+
+Wear Russia or Moscow on your back and press N to open her inventory as a backpack, with Moscow's
+ender chest tab too. With something in both back slots, N opens the first and Sneak + N the second.
+
 Each player can have one Horai out at a time (in any of its three forms), and two each of
 Patchouli, Reimu, Marisa, Yuuka and Wakasagi.
 

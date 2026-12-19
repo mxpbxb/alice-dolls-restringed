@@ -470,6 +470,36 @@ pub fn spare_mount(id: u32) {
     }
 }
 
+/// Who rides each of [`MOUNTS`] now.
+static RIDERS: LazyLock<Mutex<HashMap<u32, u128>>> = LazyLock::new(Default::default);
+
+pub fn set_rider(mount: u32, rider: Option<u128>) {
+    if let Ok(mut r) = RIDERS.lock() {
+        match rider {
+            Some(rider) => r.insert(mount, rider),
+            None => r.remove(&mount),
+        };
+    }
+}
+
+/// Brooms an orb struck: they take no harm, so their riders are thrown off in the broom's tick.
+static STRUCK: LazyLock<Mutex<HashSet<u32>>> = LazyLock::new(Default::default);
+
+pub fn strike_mount(mount: u32) {
+    if let Ok(mut s) = STRUCK.lock() {
+        s.insert(mount);
+    }
+}
+
+pub fn take_struck(mount: u32) -> bool {
+    STRUCK.lock().is_ok_and(|mut s| s.remove(&mount))
+}
+
+/// Whether `mount` is ridden by a player other than `owner`. A parked one is nobody's to say.
+pub fn ridden_by_other(mount: u32, owner: u128) -> bool {
+    RIDERS.lock().is_ok_and(|r| r.get(&mount).is_some_and(|rider| *rider != owner))
+}
+
 pub fn is_doll(id: u32) -> bool {
     state(id).is_some()
 }

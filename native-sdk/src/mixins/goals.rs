@@ -2368,6 +2368,20 @@ impl Snipe {
     fn range(m: &Mob) -> f64 {
         if in_mode(m, SNIPE) { SNIPE_SECRET_RANGE } else { SNIPE_RANGE }
     }
+    /// The broom of a player who isn't her owner, with them on it: in her own mode she shoots it.
+    fn broom(m: &Mob, id: u32) -> bool {
+        in_mode(m, SNIPE) && state(m.id).is_some_and(|s| ridden_by_other(id, s.owner))
+    }
+    /// Where `mark` stands, as `where_is` has it, with the brooms she may shoot.
+    fn mark_at(m: &Mob, w: &MobWorld, mark: Mark) -> Option<([f64; 3], [f64; 3])> {
+        match mark {
+            Mark::Mob(id) if Self::broom(m, id) => w
+                .seen(id)
+                .filter(|s| s.alive)
+                .map(|s| (pos(s), [s.position.x, (s.position.y + s.eye_y) / 2.0, s.position.z])),
+            _ => Self::where_is(w, mark),
+        }
+    }
     /// Where `mark` stands, and the middle of it to aim at, while it is alive and in her level.
     fn where_is(w: &MobWorld, mark: Mark) -> Option<([f64; 3], [f64; 3])> {
         match mark {
@@ -2418,6 +2432,13 @@ impl Snipe {
             })
             .map(|s| (distance_sqr(m, pos(s)), Mark::Mob(s.id)))
             .collect();
+        // Another player's broom goes before its rider, who is as near.
+        marks.extend(
+            cx.w.others
+                .iter()
+                .filter(|s| s.alive && Self::broom(m, s.id) && snipe_reach(pos(s), from, range))
+                .map(|s| ((distance_sqr(m, pos(s)).sqrt() - 3.0).max(0.0).powi(2), Mark::Mob(s.id))),
+        );
         let dim = world_dimension(cx.w);
         let foes = grudge(m);
         if let Ok(players) = OWNERS.lock() {
@@ -2430,7 +2451,7 @@ impl Snipe {
         }
         marks.sort_by(|a, b| a.0.total_cmp(&b.0));
         marks.into_iter().take(SNIPE_LOOKS).map(|(_, k)| k).find(|&k| {
-            Self::where_is(cx.w, k).is_some_and(|(_, aim)| Self::in_sight(m, cx.w, k, aim))
+            Self::mark_at(m, cx.w, k).is_some_and(|(_, aim)| Self::in_sight(m, cx.w, k, aim))
         })
     }
     fn fire(&mut self, m: &mut Mob, cx: &mut Cx, mark: Mark) {
@@ -2446,7 +2467,7 @@ impl Snipe {
         let Some(orb) = self.orb.as_mut() else { return };
         orb.age += 1;
         let was = orb.at;
-        let landed = match Self::where_is(cx.w, orb.mark) {
+        let landed = match Self::mark_at(m, cx.w, orb.mark) {
             None => true,
             Some(_) if orb.age > ORB_LIFE => true,
             Some((_, aim)) => {
@@ -2454,6 +2475,8 @@ impl Snipe {
                 let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
                 if len <= ORB_SPEED + 0.5 {
                     match orb.mark {
+                        // No broom can be hurt: its rider is thrown off it.
+                        Mark::Mob(target) if Self::broom(m, target) => strike_mount(target),
                         // DamageSource.causePlayerDamage(owner): the kill is the owner's.
                         // Never a doll, whoever's, even one it was not meant for.
                         Mark::Mob(target) => {
@@ -2518,7 +2541,7 @@ impl Goal for Snipe {
         let from = here(m);
         let hunting = Self::allowed(m)
             && self.lost < LOST_AFTER
-            && self.mark.and_then(|k| Self::where_is(cx.w, k)).is_some_and(|(at, _)| snipe_reach(at, from, range));
+            && self.mark.and_then(|k| Self::mark_at(m, cx.w, k)).is_some_and(|(at, _)| snipe_reach(at, from, range));
         hunting || self.orb.is_some()
     }
     fn start(&mut self, _: &mut Mob, _: &mut Cx) {
@@ -2538,7 +2561,7 @@ impl Goal for Snipe {
     fn tick(&mut self, m: &mut Mob, cx: &mut Cx) {
         self.fly(m, cx);
         let Some(mark) = self.mark else { return };
-        let Some((_, aim)) = Self::where_is(cx.w, mark).filter(|_| Self::allowed(m)) else {
+        let Some((_, aim)) = Self::mark_at(m, cx.w, mark).filter(|_| Self::allowed(m)) else {
             self.mark = None;
             return;
         };

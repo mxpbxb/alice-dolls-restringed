@@ -1704,6 +1704,121 @@ fn turn(draw: &mut dyn BlockEntityDrawContext, pivot: [f32; 3], rot: [f32; 3]) {
     }
 }
 
+/// How big a doll's model is at rest, in blocks from its feet.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Size {
+    /// The top of its head and what it wears on it.
+    pub head: f32,
+    /// The top of all of it.
+    pub top: f32,
+    /// How far it reaches behind its middle.
+    pub back: f32,
+}
+
+pub fn measure(look: &Look) -> Size {
+    let mut size = Size { head: 0.0, top: 0.0, back: 0.0 };
+    let mut add = |b: &ModelBox, rot: [f32; 3], head: bool, scale: f32| {
+        let turns = rot.map(|r| r.to_radians().sin_cos());
+        for corner in 0..8 {
+            let mut p = [0.0f32; 3];
+            for (i, v) in p.iter_mut().enumerate() {
+                *v = if corner >> i & 1 == 0 { b.offset[i] - b.inflate } else { b.offset[i] + b.size[i] + b.inflate };
+            }
+            // About x, then y, then z, as `turn` has a box turned.
+            let [x, y, z] = p;
+            let (sin, cos) = turns[0];
+            let (y, z) = (y * cos - z * sin, y * sin + z * cos);
+            let (sin, cos) = turns[1];
+            let (x, z) = (x * cos + z * sin, z * cos - x * sin);
+            let (sin, cos) = turns[2];
+            let y = x * sin + y * cos;
+            let at = to_pose([0.0, y + b.pivot[1], z + b.pivot[2]]);
+            size.top = size.top.max(at[1] * scale);
+            size.back = size.back.max(-at[2] * scale);
+            if head {
+                size.head = size.head.max(at[1] * scale);
+            }
+        }
+    };
+    match look {
+        Look::Base => {
+            for b in [&BODY, &SKIRT_1, &SKIRT_2, &RIGHT_ARM, &LEFT_ARM, &RIGHT_LEG, &LEFT_LEG] {
+                add(b, NO_TURN, false, 1.0);
+            }
+            add(&HEAD, NO_TURN, true, 1.0);
+            add(&RIBBON, [RIBBON_TILT, 0.0, 0.0], true, 1.0);
+        }
+        Look::Boxes(model) => {
+            for p in model.parts {
+                let rot = if p.child { p.rot } else { NO_TURN };
+                add(&p.b, rot, matches!(p.role, Head | Headwear), model.scale);
+            }
+        }
+    }
+    size
+}
+
+/// The tallest a doll is on a back: a taller one is drawn smaller to fit, and one no taller (the
+/// original's small dolls, ribbon and all) is as big as it is.
+const BACK_FIT: f32 = 1.0;
+/// How far a doll reaches behind itself before the rest (wings, long hair) is let into the back.
+const BACK_DEPTH: f32 = 0.22;
+
+/// How big a doll of `size` is drawn on a back, one of `many`.
+fn back_scale(size: Size, many: usize) -> f32 {
+    let share = if many > 1 { 0.75 } else { 1.0 };
+    (BACK_FIT / size.top.max(0.01)).min(1.0) * share
+}
+
+/// Draws a worn doll on a player's back, facing out behind them, the `i`th of `many`: `draw` at the
+/// player's feet, `body` their body part as it is posed this frame.
+pub fn draw_worn(
+    host: &dyn Host,
+    player: &MobRender<'_>,
+    draw: &mut dyn BlockEntityDrawContext,
+    doll: &super::Doll,
+    body: Option<mod_api::PartPose>,
+    i: usize,
+    many: usize,
+) {
+    let still = MobRender {
+        id: u32::MAX,
+        kind: player.kind,
+        custom_name: None,
+        baby: false,
+        partial: player.partial,
+        age: player.age,
+        body_yaw: player.body_yaw,
+        head_yaw: 0.0,
+        pitch: 0.0,
+        walk_position: 0.0,
+        walk_speed: 0.0,
+        hurt_time: player.hurt_time,
+        death_time: 0,
+        on_ground: true,
+    };
+    let size = measure(&doll.look);
+    let s = back_scale(size, many);
+    let side = if many > 1 { (i as f32 - (many - 1) as f32 / 2.0) * 0.42 } else { 0.0 };
+    draw.push();
+    // `AvatarRenderer.scale`: a player's model is drawn a little smaller than life.
+    draw.scale([0.9375; 3]);
+    if let Some(pose) = body {
+        draw.translate([pose.x / 16.0, -pose.y / 16.0, -pose.z / 16.0]);
+        // The body turns about its own top, 24 pixels up.
+        turn(draw, NO_TURN, [pose.x_rot.to_degrees(), pose.y_rot.to_degrees(), pose.z_rot.to_degrees()]);
+    }
+    // The middle of the body is 18 pixels up and its back 2 behind; a chestplate stands a pixel off it.
+    draw.translate([side, 18.0 / 16.0 - size.top * s / 2.0, -3.0 / 16.0 - size.back.min(BACK_DEPTH) * s]);
+    draw.rotate_about([0.0, 1.0, 0.0], 180.0, NO_TURN);
+    draw.scale([s; 3]);
+    match doll.look {
+        Look::Base => draw_doll(host, &still, draw, doll.sprite, doll.held),
+        Look::Boxes(model) => draw_model(host, &still, draw, doll.sprite, doll.held, model),
+    };
+    draw.pop();
+}
+
 fn draw_box_on(
     draw: &mut dyn BlockEntityDrawContext,
     sprite: &str,
@@ -1838,6 +1953,22 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_doll_on_a_back_fits_it_and_a_small_one_keeps_its_size() {
+        let base = measure(&Look::Base);
+        // Her head is 14 pixels up, her ribbon a little over it.
+        assert!((14.0 / 16.0..1.05).contains(&base.head), "{base:?}");
+        assert_eq!(back_scale(base, 1), 1.0, "{base:?}");
+        for model in [&MARISA, &AYA, &GOLIATH, &YUKARI, &EIRIN, &NITORI] {
+            let size = measure(&Look::Boxes(model));
+            assert!(size.top >= size.head && size.head > 0.8, "{size:?}");
+            assert!(size.top * back_scale(size, 1) <= BACK_FIT + 1e-4, "{size:?}");
+            assert!(back_scale(size, 2) < back_scale(size, 1));
+        }
+        // Goliath's head is 44 pixels up.
+        assert!(measure(&Look::Boxes(&GOLIATH)).head >= 44.0 / 16.0);
     }
 
     #[test]

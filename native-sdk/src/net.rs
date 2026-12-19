@@ -17,6 +17,11 @@ pub const ENDER: &str = "alice_dolls_native:ender";
 /// A click on Moscow's screen the server does itself (her slots hold more than a stack).
 pub const BIG_CLICK: &str = "alice_dolls_native:big_click";
 
+/// To every client: who wears which dolls on their back.
+pub const WORN: &str = "alice_dolls_native:worn";
+/// From a client: the key that opens the storage doll on its player's back.
+pub const OPEN_BACK: &str = "alice_dolls_native:open_back";
+
 /// Joon's screen: what it shows (sent when it opens or changes; empty when it closes).
 pub const JOON: &str = "alice_dolls_native:joon";
 /// From a client: what was done on Joon's screen (`JoonAct`).
@@ -180,6 +185,30 @@ pub fn decode_fx(data: &[u8]) -> Option<Fx> {
         fx.favour.push((r.u32()?, r.u32()?, r.u32()?, r.u32()?, r.u32()?, r.u32()?));
     }
     r.0.is_empty().then_some(fx)
+}
+
+/// Each player's name with the doll items on their back.
+pub fn encode_worn(worn: &[(String, Vec<String>)]) -> Vec<u8> {
+    let mut w = Writer(Vec::new());
+    let worn = &worn[..worn.len().min(MAX_IDS)];
+    w.u16(worn.len());
+    for (player, items) in worn {
+        w.str(player);
+        w.u16(items.len());
+        items.iter().for_each(|i| w.str(i));
+    }
+    w.0
+}
+
+pub fn decode_worn(data: &[u8]) -> Option<Vec<(String, Vec<String>)>> {
+    let mut r = Reader(data);
+    let mut out = Vec::new();
+    for _ in 0..r.count(MAX_IDS)? {
+        let player = r.str()?;
+        let items = (0..r.count(16)?).map(|_| r.str()).collect::<Option<Vec<String>>>()?;
+        out.push((player, items));
+    }
+    r.0.is_empty().then_some(out)
 }
 
 /// A doll inventory screen as its viewer's client needs it: its title, the doll's slot count, which
@@ -553,6 +582,14 @@ pub fn decode_jobs(data: &[u8]) -> Option<(u32, Vec<([i32; 3], String)>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_players_wear_round_trips() {
+        let worn = vec![("Steve".to_owned(), vec!["alice_dolls:aya_doll".to_owned()]), ("Alex".to_owned(), Vec::new())];
+        assert_eq!(decode_worn(&encode_worn(&worn)), Some(worn));
+        assert_eq!(decode_worn(&encode_worn(&[])), Some(Vec::new()));
+        assert_eq!(decode_worn(&[9]), None);
+    }
 
     #[test]
     fn nitoris_blocks_reach_the_server_as_they_were() {
