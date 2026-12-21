@@ -309,6 +309,11 @@ impl DollInventory {
             if index == BAUBLES + crate::NITORI_BATTERY && is_nitori(host, self.0.id()) {
                 return 1;
             }
+            // And one PE Generator, which powers her flight.
+            if crate::pe::kind(&item).is_some() && index < FILLER && is_nitori(host, self.0.id()) {
+                let other = data.baubles.iter().enumerate().any(|(i, s)| i != index - BAUBLES && s.as_ref().is_some_and(|s| crate::pe::kind(&s.item).is_some()));
+                return u32::from(!other);
+            }
             return u32::from(index < FILLER && goals::is_bauble(&item));
         }
         let total = data.items.len();

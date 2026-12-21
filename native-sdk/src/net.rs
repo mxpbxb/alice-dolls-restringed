@@ -563,6 +563,8 @@ pub struct Remote {
     pub eye: [f64; 3],
     pub ack: u16,
     pub fly: bool,
+    /// Her PE Generator's Point Energy and its most, if she has one.
+    pub pe: Option<(u8, u8)>,
 }
 
 pub fn encode_remote(v: Option<&Remote>) -> Vec<u8> {
@@ -584,6 +586,9 @@ pub fn encode_remote(v: Option<&Remote>) -> Vec<u8> {
     }
     w.u16(v.ack as usize);
     w.u8(u8::from(v.fly));
+    let (pe, max) = v.pe.unwrap_or((0, 0));
+    w.u8(pe);
+    w.u8(max);
     w.0
 }
 
@@ -599,7 +604,9 @@ pub fn decode_remote(data: &[u8]) -> Result<Option<Remote>, ()> {
         let row = (0..n).map(|_| Some((r.str()?, r.u32()?)).map(|(i, c)| (c > 0).then_some((i, c)))).collect::<Option<Vec<_>>>()?;
         let eye = [r.f64()?, r.f64()?, r.f64()?];
         let (ack, fly) = (r.u16()? as u16, r.u8()? != 0);
-        Some(Remote { id, camera, fe, slot, row, eye, ack, fly })
+        let (pe, max) = (r.u8()?, r.u8()?);
+        let pe = (max > 0).then_some((pe, max));
+        Some(Remote { id, camera, fe, slot, row, eye, ack, fly, pe })
     };
     read().map(Some).ok_or(())
 }
@@ -850,7 +857,7 @@ mod tests {
 
     #[test]
     fn a_driver_and_their_doll_survive_the_wire() {
-        let v = Remote { id: 9, camera: true, fe: 4200, slot: 3, row: vec![None, Some(("minecraft:stone".into(), 12))], eye: [1.5, 64.25, -3.0], ack: 65535, fly: true };
+        let v = Remote { id: 9, camera: true, fe: 4200, slot: 3, row: vec![None, Some(("minecraft:stone".into(), 12))], eye: [1.5, 64.25, -3.0], ack: 65535, fly: true, pe: Some((3, 10)) };
         assert_eq!(decode_remote(&encode_remote(Some(&v))), Ok(Some(v)));
         assert_eq!(decode_remote(&encode_remote(None)), Ok(None));
         assert_eq!(decode_remote(&[1, 2]), Err(()));

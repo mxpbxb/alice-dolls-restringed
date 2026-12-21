@@ -120,13 +120,7 @@ static WORN: LazyLock<Mutex<HashMap<u128, Vec<&'static Doll>>>> = LazyLock::new(
 static POWER: LazyLock<Mutex<HashMap<u128, i32>>> = LazyLock::new(Default::default);
 /// What each client was last told, so it is told only of changes.
 static SENT: LazyLock<Mutex<HashMap<u128, Vec<u8>>>> = LazyLock::new(Default::default);
-static TICKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-
-/// The Ayas `player` wears on their back, each counted as two riding their head.
-pub(crate) fn back_ayas(player: u128) -> u32 {
-    let ayas = WORN.lock().map_or(0, |w| w.get(&player).map_or(0, |w| w.iter().filter(|d| d.name == goals::AYA).count()));
-    ayas as u32 * 2
-}
+pub(crate) static TICKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 pub(crate) fn wears(player: u128, doll: &str) -> bool {
     WORN.lock().is_ok_and(|w| w.get(&player).is_some_and(|w| w.iter().any(|d| d.name == doll)))
@@ -196,6 +190,7 @@ fn wood_speed(host: &dyn mod_api::Host, event: &mut mod_api::PlayerBreakSpeedEve
 pub(crate) fn tick(host: &mut dyn ServerHost, players: &[PlayerView]) {
     let now = TICKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     tick_carriers(host);
+    crate::backs::eyes_tick(host, players, now);
     if now % 10 != 0 {
         return;
     }
@@ -223,6 +218,9 @@ pub(crate) fn tick(host: &mut dyn ServerHost, players: &[PlayerView]) {
     if now % 20 == 0 {
         for (player, dolls) in all {
             give_effects(host, player, &dolls);
+            if let Some(p) = players.iter().find(|p| p.uuid == player) {
+                crate::backs::give(host, p, &dolls, now / 20);
+            }
         }
     }
     drawn.sort();
@@ -245,8 +243,8 @@ fn effect_level(host: &dyn ServerHost, player: u128, effect: &str) -> Option<i32
     living.effect(host, host.effect_key(effect)?).map(|e| e.amplifier)
 }
 
-/// What worn dolls give: as on the head, but Aya's Speed and Eirin's Regeneration doubled, and none
-/// of Patchouli's slowness.
+/// What worn dolls give: as on the head, but Eirin's Regeneration doubled and none of Patchouli's
+/// slowness. (Aya's Speed on the back is less than on the head: `backs.rs`, with the rest.)
 fn give_effects(host: &mut dyn ServerHost, player: u128, dolls: &[&'static Doll]) {
     for doll in dolls {
         if let Some((effect, amplifier)) = gift(doll.name) {
@@ -255,10 +253,6 @@ fn give_effects(host: &mut dyn ServerHost, player: u128, dolls: &[&'static Doll]
     }
     if dolls.iter().any(|d| d.name == goals::EIRIN) {
         crate::add_riding_effect(host, player, "minecraft:regeneration", 3);
-    }
-    if dolls.iter().any(|d| d.name == goals::AYA) {
-        let ayas = crate::riding_ayas(host, player);
-        crate::add_riding_effect(host, player, "minecraft:speed", crate::aya_speed(ayas));
     }
 }
 

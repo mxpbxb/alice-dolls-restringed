@@ -68,12 +68,23 @@ your back, some dolls help you:
 
 | Doll | On your head | On your back |
 |---|---|---|
-| Horai, Diamond Horai, Netherite Horai | Haste I, II, III | the same |
-| Shanghai, Goliath, Netherite Goliath | Strength I | the same |
-| Germany | Lumberjack: Haste III, on wood only | the same |
-| Marisa, Reimu, Patchouli | Danmaku Power: your danmaku, magic and character skills do 3 more damage, as Strength does for melee (Patchouli also slows you) | the same, and no slowness |
+| Horai, Diamond Horai, Netherite Horai | Haste I, II, III | the same, and Night Vision below Y 50 |
+| Shanghai | Strength I | the same |
+| Goliath, Netherite Goliath | Strength I | the same, and Resistance I |
+| Germany | Lumberjack: Haste III, on wood only | the same, and Luck I |
+| Marisa | Danmaku Power: your danmaku, magic and character skills do 3 more damage, as Strength does for melee | the same, and Speed I |
+| Reimu | Danmaku Power | the same, and Absorption I (once it is used up, again) |
+| Patchouli | Danmaku Power, and slowness | Danmaku Power and Night Vision, no slowness |
 | Eirin | Regeneration II | Regeneration IV |
-| Aya | Speed II, and two levels more for each other Aya | counts as two Ayas |
+| Aya | Speed II, and two levels more for each other Aya | Speed I |
+| Ooedo | | explosions do you half the harm |
+| London | | ender pearls never hurt you, and the Eyes of Ender you throw never break |
+| Wakasagi | | Dolphin's Grace |
+| Yuuka | | crops within 8 blocks of you grow faster |
+| Alice | | your dolls within 16 blocks of you get Health Boost, Strength, Resistance and Regeneration |
+| Joon | | villagers you trade with near her are 15% cheaper, half what Hero of the Village takes off |
+| Nitori | | Kappa Tech's tools use 5% less FE (Kappa Tech 0.16.0 or later) |
+| Yukari | | gap trips take half the hunger (Yukari Gaps 0.13.0 or later) |
 
 Wear Russia or Moscow on your back and press B to open her inventory as a backpack, with Moscow's
 ender chest tab too. With something in both back slots, B opens the first and Sneak + B the second.
@@ -120,9 +131,13 @@ it pins; the launcher builds it (`native-build`). `native/` is the old `.hnmod` 
 
 Under everything else on a doll's screen is a row of nine chip slots for extension parts. For now they
 are Nitori's, from Kappa Tech (0.12.0 or later): a **Remote Receiver**, so her owner can drive her with a
-Remote Controller, and a **Camera Extension**, so they see through her eyes while they do. Driven, she
+Remote Controller, and a **Camera Extension**, so they watch her from just behind while they do (in third
+person, so you see her, and yourself when she looks your way). Driven, she
 walks, jumps, mines up to what an iron pickaxe does (at half its speed) and builds from her row, for 100 FE
-a block, within 64 blocks of her owner. Jump twice to fly as her, at 2 FE a tick: forward goes where you look, jump climbs and sprint sinks; jump twice again to land. Sneak to let go. A picked-up doll keeps its parts.
+a block, within 64 blocks of her owner. Jump twice to fly as her, at 2 FE a tick: forward goes where you look, jump climbs and sprint sinks; jump twice again to land. A
+**PE Generator** (Kappa Tech 0.16.0 or later) in her bauble slots flies her for free while it holds Point Energy,
+a point for each 20 seconds aloft: she fills it once from point items in her inventory, and after that it
+fills itself a while after she lands (Recharge: 6 PE, fast; Balanced: 10; Capacity: 16, slow). Sneak to let go. A picked-up doll keeps its parts.
 
 ## Credits
 

@@ -25,6 +25,8 @@ mod horizonmatica;
 mod nitori;
 mod remote;
 mod worn;
+mod backs;
+mod pe;
 mod players;
 pub mod stacks;
 pub mod goals;
@@ -2194,7 +2196,7 @@ fn riding_ayas(host: &mut dyn ServerHost, owner: u128) -> u32 {
         .lock()
         .map(|k| k.iter().filter(|(_, k)| k.owner == owner && k.doll.name == goals::AYA).map(|(id, _)| *id).collect())
         .unwrap_or_default();
-    let mut n = worn::back_ayas(owner);
+    let mut n = 0;
     for id in ayas {
         let holder = Holder::Entity(id);
         if host.entity(id).is_none() || !DOLL.has(host, holder).unwrap_or(false) {
@@ -4389,6 +4391,10 @@ impl Mod {
             data.baubles[NITORI_BATTERY] = data.baubles[0].take();
             changed = true;
         }
+        // A PE Generator in her slots: filled, and filling.
+        if pe::step(id, &mut data.baubles, &mut data.items, 2) {
+            changed = true;
+        }
         // A Doll Charger she stands on (or in: it's a pad) charges her first.
         if fe < goals::NITORI_FE
             && let (Some(at), Some(level)) = (entity.position(host), entity.level(host))
@@ -4646,6 +4652,8 @@ impl mod_api::ItemPart for DollTool {
 
     fn use_item(&self, host: HostSide<'_>, event: &mut UseItemEvent<'_>) -> Option<InteractionResult> {
         let HostSide::Server(host) = host else { return None };
+        let now = worn::TICKS.load(std::sync::atomic::Ordering::Relaxed);
+        backs::eye_used(host, event.stack, event.hand, event.player, now);
         handled(Mod.use_doll_item(host, event))
     }
 }
@@ -5134,7 +5142,7 @@ impl Hooks for Mod {
 
     /// While Aya's photo is being taken, the camera is hers.
     fn camera_pose(&self, _host: &dyn ClientHost, event: &mut CameraPoseEvent<'_>) {
-        if let Some(eye) = remote::camera(f64::from(event.partial)) {
+        if let Some(eye) = remote::camera(f64::from(event.partial), event.yaw, event.pitch) {
             *event.position = eye;
         }
         let Ok(mut pov) = AYA_POV.lock() else { return };
@@ -5529,7 +5537,15 @@ impl Hooks for Mod {
                 .entity(event.entity)
                 .and_then(|e| e.tags(host))
                 .is_some_and(|tags| tags.iter().any(|tag| tag == doll_menu::STAND_TAG));
-        if stale { Flow::Cancel } else { Flow::Continue }
+        if stale {
+            return Flow::Cancel;
+        }
+        // The eye a London wearer threw drops nothing: they had it back when they threw it.
+        let now = worn::TICKS.load(std::sync::atomic::Ordering::Relaxed);
+        if event.kind == "minecraft:item" && !event.loaded_from_disk && backs::item_joined(host, event.dimension, event.entity, event.pos, now) {
+            return Flow::Cancel;
+        }
+        Flow::Continue
     }
 
     /// A Germany Doll's help with wood.
@@ -6111,6 +6127,8 @@ impl Hooks for Mod {
             // A block the player broke: a Diamond or Netherite Horai on their head digs on.
             if let Some(player) = event.context.player {
                 goals::player_dug(player, pos);
+                let dimension = event.context.dimension.to_owned();
+                backs::smelt_drops(host, player, &dimension, event.drops);
             }
         }
         let Some((id, KIND)) = event.context.entity else {
@@ -6162,6 +6180,20 @@ impl Hooks for Mod {
                 goals::heal_player(victim, amount);
             }
             return Flow::Cancel;
+        }
+        // London on the back: a pearl's landing does no harm. Ooedo: blasts do half.
+        if event.kind == "minecraft:player"
+            && let Ok(victim) = u32::try_from(event.entity)
+            && let Some(victim) = PLAYER_IDS.lock().ok().and_then(|ids| ids.get(&victim).copied())
+        {
+            if backs::pearl_spared(victim, event.source.damage_type) {
+                return Flow::Cancel;
+            }
+            let factor = backs::explosion_factor(victim, event.source.damage_type);
+            if factor < 1.0 {
+                let harm = event.container.new_damage();
+                event.container.set_new_damage(harm * factor);
+            }
         }
         // Danmaku Power: a player's danmaku and magic hit harder. (Not a shot that does no harm, as a
         // snowball's, nor what they do to themselves.)
@@ -6375,9 +6407,6 @@ impl Hooks for Mod {
             return Flow::Continue;
         }
         if mission_shown(event.entity.id) {
-            return Flow::Cancel;
-        }
-        if remote::seen_through(event.entity.id) {
             return Flow::Cancel;
         }
         // A doll on the head isn't drawn from the eyes it sits over: it would fill the view.

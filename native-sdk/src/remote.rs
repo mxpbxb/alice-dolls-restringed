@@ -1,5 +1,5 @@
 //! The Remote Controller: a doll's owner drives her with it. A Receiver in her extension row answers
-//! it, and with a Camera Extension beside it they see through her eyes. The parts and the Controller
+//! it, and with a Camera Extension beside it they watch from just behind her. The parts and the Controller
 //! are Kappa Tech's; only Nitori takes them for now. She walks, jumps, and a little at a time mines
 //! what an iron pickaxe would and builds from her own row, for her own power.
 use std::collections::{HashMap, VecDeque};
@@ -248,7 +248,7 @@ pub(crate) fn doll_tick(host: &mut dyn ServerHost, id: u32) {
         return end(host, player, "Let go of Nitori");
     }
     // Flight runs on her power, a little each tick; out of it, she comes down.
-    input.fly = input.fly && goals::spend_energy(id, goals::NITORI_FLY_FE);
+    input.fly = input.fly && (crate::pe::fly(id) || goals::spend_energy(id, goals::NITORI_FLY_FE));
     goals::set_drive(id, Some(drive(&input)));
     let Some(level) = host.entity(id).and_then(|e| e.level(host)) else { return };
     let dig = mine(host, player, id, level, &input, dig);
@@ -256,7 +256,7 @@ pub(crate) fn doll_tick(host: &mut dyn ServerHost, id: u32) {
     let row: Vec<net::Shown> =
         goals::inventory(id).unwrap_or_default().iter().take(SLOTS).map(|s| s.as_ref().map(|s| (s.item.clone(), s.count))).collect();
     let eye = host.entity(id).and_then(|e| e.eye_position(host)).unwrap_or_default();
-    let view = net::encode_remote(Some(&Remote { id, camera, fe: goals::energy(id).unwrap_or(0), slot: slot as u8, row, eye, ack, fly: input.fly }));
+    let view = net::encode_remote(Some(&Remote { id, camera, fe: goals::energy(id).unwrap_or(0), pe: crate::pe::of(id).map(|p| (p.pe.min(255) as u8, p.max.min(255) as u8)), slot: slot as u8, row, eye, ack, fly: input.fly }));
     let send = SESSIONS.lock().is_ok_and(|mut all| {
         let Some(s) = all.get_mut(&player) else { return false };
         s.dig = dig;
@@ -558,17 +558,45 @@ pub(crate) fn through_camera() -> bool {
     DRIVING.lock().is_ok_and(|d| d.as_ref().is_some_and(|d| d.view.camera && d.eyes.is_some()))
 }
 
-/// Whether the player looks out of doll `id`'s eyes: she isn't drawn then.
-pub(crate) fn seen_through(id: u32) -> bool {
-    through_camera() && DRIVING.lock().is_ok_and(|d| d.as_ref().is_some_and(|d| d.view.id == id))
-}
+/// How far behind Nitori the camera sits, in blocks.
+const CAMERA_BACK: f64 = 2.5;
 
-/// Where the camera is, `partial` of the way into this tick.
-pub(crate) fn camera(partial: f64) -> Option<[f64; 3]> {
+/// Where the camera is, `partial` of the way into this tick: behind and a little above her eyes,
+/// looking where the player looks, so she is seen (and the player too, from where she is).
+pub(crate) fn camera(partial: f64, yaw: f32, pitch: f32) -> Option<[f64; 3]> {
     let d = DRIVING.lock().ok()?;
     let d = d.as_ref().filter(|d| d.view.camera)?;
     let [was, at] = d.eyes?;
-    Some([0, 1, 2].map(|i| was[i] + (at[i] - was[i]) * partial))
+    let eye: [f64; 3] = [0, 1, 2].map(|i| was[i] + (at[i] - was[i]) * partial);
+    Some(behind(eye, yaw, pitch))
+}
+
+fn behind(eye: [f64; 3], yaw: f32, pitch: f32) -> [f64; 3] {
+    let (yaw, pitch) = (f64::from(yaw).to_radians(), f64::from(pitch).to_radians());
+    let look = [-yaw.sin() * pitch.cos(), -pitch.sin(), yaw.cos() * pitch.cos()];
+    [eye[0] - look[0] * CAMERA_BACK, eye[1] - look[1] * CAMERA_BACK + 0.3, eye[2] - look[2] * CAMERA_BACK]
+}
+
+/// The camera type the player had before driving through a camera: given back after.
+static VIEW_BEFORE: Mutex<Option<mod_api::CameraType>> = Mutex::new(None);
+
+/// Third person while seeing through Nitori's camera (so the game draws the player's own body),
+/// and back to what it was after.
+fn keep_view(host: &mut dyn ClientHost) {
+    let want = through_camera();
+    let Ok(mut before) = VIEW_BEFORE.lock() else { return };
+    match (want, before.is_some()) {
+        (true, false) => {
+            *before = Some(host.camera_type());
+            host.set_camera_type(mod_api::CameraType::ThirdPersonBack);
+        }
+        (false, true) => {
+            if let Some(old) = before.take() {
+                host.set_camera_type(old);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Vanilla's double-tap-forward sprint, kept by hand. While any mod listens to movement input,
@@ -652,6 +680,7 @@ pub(crate) fn scrolled(by: f64) -> bool {
 }
 
 pub(crate) fn client_tick(host: &mut dyn ClientHost) {
+    keep_view(host);
     let held = |key: &str| host.mapping(key).ok().flatten().is_some_and(|m| m.down);
     let (attack, using) = (held("key.attack"), held("key.use"));
     let playing = host.playing();
@@ -733,7 +762,8 @@ pub(crate) fn draw_hud(host: &dyn ClientHost, draw: &mut dyn mod_api::DrawContex
     let [w, _] = draw.size();
     let (x, y) = ((w / 2.0 - 81.0).round(), 18.0);
     let flying = if v.fly { "flying (jump twice to land)  ·  " } else { "jump twice to fly  ·  " };
-    let line = format!("Nitori  {} / {} FE  ·  {flying}sneak to let go", v.fe, goals::NITORI_FE);
+    let pe = v.pe.map_or(String::new(), |(pe, max)| format!("  ·  {pe} / {max} PE"));
+    let line = format!("Nitori  {} / {} FE{pe}  ·  {flying}sneak to let go", v.fe, goals::NITORI_FE);
     let tw = draw.text_width(&line);
     draw.text(&line, [(w - tw) / 2.0, y - 12.0], 0xFF7F_F5B8, true);
     for i in 0..SLOTS {
