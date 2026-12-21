@@ -527,10 +527,59 @@ pub(crate) fn camera(partial: f64) -> Option<[f64; 3]> {
     Some([0, 1, 2].map(|i| was[i] + (at[i] - was[i]) * partial))
 }
 
-/// The player's movement keys are hers: noted, and the player stands still.
+/// Vanilla's double-tap-forward sprint, kept by hand. While any mod listens to movement input,
+/// the game leaves sprinting to that mod and only sprints while the sprint key is down, so
+/// without this, listening for the Remote Controller would turn double-tapping off for everyone.
+#[derive(Default)]
+struct Sprint {
+    /// Ticks left to press forward again.
+    window: u8,
+    forward_was: bool,
+    sneak_was: bool,
+    /// Double-tapped: sprint until forward is let go.
+    latched: bool,
+}
+
+/// Vanilla's window for the second tap, in ticks.
+const DOUBLE_TAP: u8 = 7;
+
+static SPRINT: Mutex<Sprint> = Mutex::new(Sprint { window: 0, forward_was: false, sneak_was: false, latched: false });
+
+impl Sprint {
+    /// One tick of keys: whether to sprint (the game still checks hunger and the rest).
+    fn step(&mut self, forward: bool, backward: bool, sneak: bool) -> bool {
+        self.window = self.window.saturating_sub(1);
+        if self.sneak_was || backward {
+            self.window = 0;
+        }
+        if forward && !self.forward_was {
+            if self.window > 0 {
+                self.latched = true;
+            } else {
+                self.window = DOUBLE_TAP;
+            }
+        }
+        if !forward || backward {
+            self.latched = false;
+        }
+        self.forward_was = forward;
+        self.sneak_was = sneak;
+        self.latched
+    }
+}
+
+/// The player's movement keys are hers: noted, and the player stands still. Not driving, the
+/// keys are left alone and sprinting works as it does without this mod.
 pub(crate) fn take_keys(event: &mut mod_api::MovementInputEvent) {
     let Ok(mut d) = DRIVING.lock() else { return };
-    let Some(d) = d.as_mut() else { return };
+    let Some(d) = d.as_mut() else {
+        drop(d);
+        if let Ok(mut s) = SPRINT.lock() {
+            let forward = event.forward > 1.0e-5;
+            event.sprint |= s.step(forward, event.backward_key, event.sneak);
+        }
+        return;
+    };
     let way = |plus: bool, minus: bool| i8::from(plus) - i8::from(minus);
     d.keys.forward = way(event.forward_key, event.backward_key);
     d.keys.left = way(event.left_key, event.right_key);
@@ -688,5 +737,47 @@ mod tests {
         assert_eq!(push(0.0, 1.0, 0.0), [200, 0]);
         assert_eq!(push(1.0, 1.0, 0.0), [141, 141]);
         assert_eq!(push(0.0, 0.0, 45.0), [0, 0]);
+    }
+}
+
+#[cfg(test)]
+mod sprint_tests {
+    use super::Sprint;
+
+    #[test]
+    fn a_double_tap_sprints_until_forward_is_let_go() {
+        let mut s = Sprint::default();
+        assert!(!s.step(true, false, false));
+        assert!(!s.step(false, false, false));
+        assert!(s.step(true, false, false));
+        assert!(s.step(true, false, false));
+        assert!(!s.step(false, false, false));
+    }
+
+    #[test]
+    fn a_slow_second_tap_or_holding_forward_does_not_sprint() {
+        let mut s = Sprint::default();
+        s.step(true, false, false);
+        s.step(false, false, false);
+        for _ in 0..8 {
+            s.step(false, false, false);
+        }
+        assert!(!s.step(true, false, false));
+        for _ in 0..20 {
+            assert!(!s.step(true, false, false));
+        }
+    }
+
+    #[test]
+    fn sneaking_or_backing_between_taps_cancels() {
+        let mut s = Sprint::default();
+        s.step(true, false, false);
+        s.step(false, false, true);
+        s.step(false, false, false);
+        assert!(!s.step(true, false, false));
+        let mut s = Sprint::default();
+        s.step(true, false, false);
+        s.step(false, true, false);
+        assert!(!s.step(true, false, false));
     }
 }
