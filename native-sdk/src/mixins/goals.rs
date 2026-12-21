@@ -662,6 +662,9 @@ fn patrol_target(s: &Seen) -> bool {
                 | Species::ElderGuardian
                 | Species::Wither
                 | Species::ZombieNautilus
+                | Species::CamelHusk
+                | Species::ZombieHorse
+                | Species::SkeletonHorse
         )
 }
 

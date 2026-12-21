@@ -633,15 +633,28 @@ pub fn goliath_fury(health: f32, max: f32) -> f32 {
 pub const MEAL_TICKS: u32 = 6000;
 
 /// A player has 20 health: every doll has half as much again.
-pub const DOLL_HEALTH: f32 = 30.0;
-/// The Goliath doll has three times a player's, and a tenth more; the Netherite one 5% on that.
-pub const GOLIATH_HEALTH: f32 = 66.0;
-pub const NETHERITE_GOLIATH_HEALTH: f32 = 69.3;
+/// The character dolls (Marisa, Reimu, Alice and the rest).
+pub const DOLL_HEALTH: f32 = 24.0;
+/// The small dolls: Shanghai, the Horai, Ooedo, Germany, London, Russia and Moscow.
+pub const SMALL_DOLL_HEALTH: f32 = 14.0;
+pub const GOLIATH_HEALTH: f32 = 60.0;
+pub const NETHERITE_GOLIATH_HEALTH: f32 = 63.0;
 
 pub fn max_health(kind: Kind) -> f32 {
     match kind {
         Kind::Goliath => GOLIATH_HEALTH,
         Kind::NetheriteGoliath => NETHERITE_GOLIATH_HEALTH,
+        Kind::Shanghai | Kind::Horai | Kind::Ooedo | Kind::Germany | Kind::London | Kind::Russia | Kind::GrandGuignol => SMALL_DOLL_HEALTH,
+        _ => DOLL_HEALTH,
+    }
+}
+
+/// A doll's health at level 0, by its name.
+pub fn base_health(name: &str) -> f32 {
+    match name {
+        GOLIATH => GOLIATH_HEALTH,
+        NETHERITE_GOLIATH => NETHERITE_GOLIATH_HEALTH,
+        SHANGHAI | HORAI | DIAMOND_HORAI | NETHERITE_HORAI | OOEDO | GERMANY | LONDON | RUSSIA | MOSCOW | GRAND_GUIGNOL => SMALL_DOLL_HEALTH,
         _ => DOLL_HEALTH,
     }
 }

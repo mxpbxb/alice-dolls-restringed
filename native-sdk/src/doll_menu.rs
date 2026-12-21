@@ -26,6 +26,98 @@ const SWITCH: usize = FILLER + 2;
 const ENDER_TAB: usize = SWITCH + 9;
 /// Her extension parts' row, under everything else.
 const EXTENSIONS: usize = ENDER_TAB + 1;
+/// A doll menu's buttons (`panel`): shown in its first two rows, never taken.
+const BUTTONS: usize = EXTENSIONS + remote::SLOTS;
+pub(crate) const BUTTON_SLOTS: usize = 27;
+/// The buttons each doll's open menu shows.
+static PANEL_ROWS: LazyLock<Mutex<HashMap<u32, Vec<Option<DollStack>>>>> = LazyLock::new(Default::default);
+
+pub(crate) fn set_buttons(doll: u32, row: Vec<Option<DollStack>>) {
+    PANEL_ROWS.lock().ok().map(|mut p| p.insert(doll, row));
+}
+
+pub(crate) fn forget_buttons(doll: u32) {
+    PANEL_ROWS.lock().ok().map(|mut p| p.remove(&doll));
+}
+
+/// A doll's menu: two rows of buttons, its bauble grid (Joon has none) and its row of chips.
+pub(crate) fn open_panel(host: &mut dyn ServerHost, uuid: u128, id: u32, title: Text, joon: bool) -> Option<i32> {
+    let player = host.player(uuid)?;
+    let doll = host.entity(id)?;
+    let rows = if joon { 3 } else { 6 };
+    let name = format!("alice_dolls_native:inventory_{rows}");
+    let kind = host.menu_keys().into_iter().find(|kind| kind.id(host) == name)?;
+    let window = player.open_mod_menu(host, kind, title, Vec::new(), None, MenuReplace::CloseFirst).ok()??;
+    let Some(stand) = stand_in(host, uuid, doll, window) else {
+        host.close_menu(uuid);
+        release(host, uuid, None);
+        return None;
+    };
+    if !bind_panel(host, uuid, stand, window, joon) {
+        crate::debug(host, &format!("menu {id}: its slots would not bind"));
+        host.close_menu(uuid);
+        release(host, uuid, None);
+        return None;
+    }
+    Some(window)
+}
+
+/// A doll's void filter screen: its 27 cells all buttons, shown and never taken.
+pub(crate) fn open_filter(host: &mut dyn ServerHost, uuid: u128, id: u32, title: Text) -> Option<i32> {
+    let player = host.player(uuid)?;
+    let doll = host.entity(id)?;
+    let kind = host.menu_keys().into_iter().find(|kind| kind.id(host) == "alice_dolls_native:inventory_3")?;
+    let window = player.open_mod_menu(host, kind, title, Vec::new(), None, MenuReplace::CloseFirst).ok()??;
+    let Some(stand) = stand_in(host, uuid, doll, window) else {
+        host.close_menu(uuid);
+        release(host, uuid, None);
+        return None;
+    };
+    if !bind_filter(host, uuid, stand, window) {
+        host.close_menu(uuid);
+        release(host, uuid, None);
+        return None;
+    }
+    Some(window)
+}
+
+pub(crate) fn refresh_filter(host: &mut dyn ServerHost, uuid: u128, id: u32, window: i32) -> bool {
+    let stand = STAND_OF.lock().ok().and_then(|s| s.get(&uuid).map(|(_, stand, _)| *stand));
+    let backs_it = stand.is_some_and(|s| STAND_FOR.lock().is_ok_and(|f| f.get(&s) == Some(&id)));
+    match stand.filter(|_| backs_it).and_then(|s| host.entity(s)) {
+        Some(entity) => bind_filter(host, uuid, entity, window),
+        None => false,
+    }
+}
+
+fn bind_filter(host: &mut dyn ServerHost, uuid: u128, entity: EntityRef, window: i32) -> bool {
+    let Some(player) = host.player(uuid) else { return false };
+    let places = (0..BUTTON_SLOTS).map(|i| MenuSlotPlace::EntityItems { entity, slot: BUTTONS + i }).collect();
+    player.back_mod_menu_slots(host, window, places).is_ok()
+}
+
+/// The menu's slots backed again, so the client sees the buttons as they are now.
+pub(crate) fn refresh_panel(host: &mut dyn ServerHost, uuid: u128, id: u32, window: i32, joon: bool) -> bool {
+    let stand = STAND_OF.lock().ok().and_then(|s| s.get(&uuid).map(|(_, stand, _)| *stand));
+    let backs_it = stand.is_some_and(|s| STAND_FOR.lock().is_ok_and(|f| f.get(&s) == Some(&id)));
+    match stand.filter(|_| backs_it).and_then(|s| host.entity(s)) {
+        Some(entity) => bind_panel(host, uuid, entity, window, joon),
+        None => false,
+    }
+}
+
+fn bind_panel(host: &mut dyn ServerHost, uuid: u128, entity: EntityRef, window: i32, joon: bool) -> bool {
+    let Some(player) = host.player(uuid) else { return false };
+    let buttons = (0..18).map(|i| BUTTONS + i);
+    let baubles = (0..if joon { 0 } else { goals::BAUBLE_CELLS }).map(|cell| match goals::bauble_cell(cell, 0).flatten() {
+        Some(slot) => BAUBLES + slot,
+        None => FILLER,
+    });
+    let parts = (0..remote::SLOTS).map(|column| EXTENSIONS + column);
+    let places = buttons.chain(baubles).chain(parts).map(|slot| MenuSlotPlace::EntityItems { entity, slot }).collect();
+    player.back_mod_menu_slots(host, window, places).is_ok()
+}
+
 /// The first bauble grid cell: where Moscow's ender chest tab sits.
 pub(crate) const ENDER_CELL: usize = 0;
 const ENDER_SLOTS: usize = 27;
@@ -182,11 +274,12 @@ pub(crate) fn open(
 ) -> Option<i32> {
     let player = host.player(uuid)?;
     let doll = host.entity(id)?;
-    // Joon has no baubles: her screen is her chest and nothing under it.
-    let joon = is_joon(host, id);
-    let cells = if joon { 0 } else { goals::BAUBLE_CELLS };
-    let rows = (layout.slots + cells).div_ceil(9);
-    let total_rows = rows + usize::from(has_switch) + usize::from(layout.slots > 0);
+    // Its storage alone (its baubles, chips and switches are in its menu), or, with no storage
+    // shown, its bauble grid alone.
+    let _ = has_switch;
+    let storage = layout.slots > 0;
+    let rows = if storage { layout.slots.div_ceil(9) } else { goals::BAUBLE_CELLS.div_ceil(9) };
+    let total_rows = rows.max(3);
     let name = format!("alice_dolls_native:inventory_{total_rows}");
     let kind = host.menu_keys().into_iter().find(|kind| kind.id(host) == name)?;
     let window = player.open_mod_menu(host, kind, title, Vec::new(), None, replace).ok()??;
@@ -196,8 +289,7 @@ pub(crate) fn open(
         release(host, uuid, None);
         return None;
     };
-    let tab = layout.slots > 0 && is_moscow(host, id);
-    if !bind(host, uuid, stand, window, layout, has_switch, tab, !joon) {
+    if !bind(host, uuid, stand, window, layout, false, false, !storage) {
         crate::debug(host, &format!("inventory {id}: its menu's slots would not bind"));
         host.close_menu(uuid);
         release(host, uuid, None);
@@ -209,12 +301,9 @@ pub(crate) fn open(
 pub(crate) fn refresh(host: &mut dyn ServerHost, uuid: u128, id: u32, window: i32, layout: goals::MenuLayout, has_switch: bool) -> bool {
     let stand = STAND_OF.lock().ok().and_then(|s| s.get(&uuid).map(|(_, stand, _)| *stand));
     let backs_it = stand.is_some_and(|s| STAND_FOR.lock().is_ok_and(|f| f.get(&s) == Some(&id)));
-    let tab = layout.slots > 0 && is_moscow(host, id);
+    let _ = has_switch;
     match stand.filter(|_| backs_it).and_then(|s| host.entity(s)) {
-        Some(entity) => {
-            let baubles = !is_joon(host, id);
-            bind(host, uuid, entity, window, layout, has_switch, tab, baubles)
-        }
+        Some(entity) => bind(host, uuid, entity, window, layout, false, false, layout.slots == 0),
         None => false,
     }
 }
@@ -242,23 +331,15 @@ fn bind(
         });
     let switch = (0..usize::from(has_switch) * 9).map(|column| SWITCH + column);
     // The grid on a screen of its own has no row of parts.
-    let parts = (0..if layout.slots > 0 { remote::SLOTS } else { 0 }).map(|column| EXTENSIONS + column);
+    let parts = std::iter::empty::<usize>();
     let places = slots.chain(baubles).chain(switch).chain(parts)
         .map(|slot| MenuSlotPlace::EntityItems { entity, slot })
         .collect();
     player.back_mod_menu_slots(host, window, places).is_ok()
 }
 
-fn is_joon(host: &dyn Host, id: u32) -> bool {
-    doll_of(host, id).is_some_and(|doll| doll.name == goals::JOON)
-}
-
 fn is_nitori(host: &dyn Host, id: u32) -> bool {
     doll_of(host, id).is_some_and(|doll| doll.name == goals::NITORI)
-}
-
-fn is_moscow(host: &dyn Host, id: u32) -> bool {
-    doll_of(host, id).is_some_and(|doll| doll.name == goals::MOSCOW)
 }
 
 /// A doll's inventory, or (`.1`) an ender chest staged on a stand-in: plain slots, no armour
@@ -333,7 +414,10 @@ impl DollInventory {
         limit.or_else(|| host.max_stack_size(resource.item())).unwrap_or(64)
     }
 
-    fn shown_item(data: &DollData, index: usize) -> Option<DollStack> {
+    fn shown_item(&self, data: &DollData, index: usize) -> Option<DollStack> {
+        if !self.1 && (BUTTONS..BUTTONS + BUTTON_SLOTS).contains(&index) {
+            return PANEL_ROWS.lock().ok()?.get(&self.0.id())?.get(index - BUTTONS)?.clone();
+        }
         match index {
             FILLER => bauble_block(&[]).into_iter().next().flatten(),
             ENDER_TAB => Some(DollStack::new("minecraft:ender_chest", 1)),
@@ -345,18 +429,18 @@ impl DollInventory {
 
 impl ResourceHandler<ItemResource> for DollInventory {
     fn size(&self, _: &mut dyn ServerHost) -> usize {
-        EXTENSIONS + remote::SLOTS
+        BUTTONS + BUTTON_SLOTS
     }
 
     fn resource(&self, host: &mut dyn ServerHost, index: usize) -> Option<ItemResource> {
         let data = DOLL.get(host, self.holder()).ok()?;
-        let mut item = Self::shown_item(&data, index)?;
+        let mut item = self.shown_item(&data, index)?;
         item.count = 1;
         Some(ItemResource::of(&item.to_game(host)?))
     }
 
     fn amount(&self, host: &mut dyn ServerHost, index: usize) -> u32 {
-        let Some(item) = DOLL.get(host, self.holder()).ok().and_then(|data| Self::shown_item(&data, index)) else { return 0 };
+        let Some(item) = DOLL.get(host, self.holder()).ok().and_then(|data| self.shown_item(&data, index)) else { return 0 };
         // Past an item's stack (Moscow's slots), the game's slot shows and hands out a stack's
         // worth and the rest stays; the client draws the real count, and `big_click` goes past it.
         item.count.min(max_stack_size(host, &item.item).unwrap_or(64).max(1))

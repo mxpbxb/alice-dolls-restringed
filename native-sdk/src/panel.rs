@@ -1,14 +1,20 @@
-//! A doll's own menu, after Touhou Little Maid's: right-click her with an empty hand. One row of
-//! buttons: her mode (click for the next), her anchor (the nearest of yours in range, or none),
-//! her inventory, her baubles, her work AI, her experience, her chat level, her love (Alice: your
-//! other dolls), and picking her up. Under them: whether she empties into the chest by her anchor,
-//! and (a Diamond or Netherite Horai) whether she voids the stone and earth she digs.
+//! A doll's own menu, after Touhou Little Maid's: right-click her with an empty hand. Two rows of
+//! buttons, then her bauble grid and her row of extension chips, which go in and out here as in
+//! any slots. The buttons: her mode (click for the next), her anchor (the nearest of yours in
+//! range, or word that there is none), her inventory, her work AI, her experience, her chat level,
+//! her love, her own screen (Alice's panel, Yukari's gaps, Joon's trades) and picking her up; under
+//! them whether she empties into the chest by her anchor, a quarrying Horai's keep-or-void switch,
+//! the doll a storage doll follows, and Moscow's ender chest.
+//!
+//! The screen's slots are the doll's (`doll_menu::open_panel`); a click on a button is caught by the
+//! client and sent here (`net::PANEL`), as the slots' own clicks never reach the mod.
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 
 use mod_api::{Holder, ServerHost, Tag, Text};
 
+use crate::doll_menu;
 use crate::players::{DollPlayerAccess, PlayerView};
 use crate::stacks::{DollStack as ItemStack, StackData};
 use crate::{DOLL, DollData, Mod, goals};
@@ -16,19 +22,29 @@ use crate::{DOLL, DollData, Mod, goals};
 const MODE: usize = 0;
 const ANCHOR: usize = 1;
 const INVENTORY: usize = 2;
-const BAUBLES: usize = 3;
-const WORK: usize = 4;
-const XP: usize = 5;
-const CHAT: usize = 6;
-const LOVE: usize = 7;
+const WORK: usize = 3;
+const XP: usize = 4;
+const CHAT: usize = 5;
+const LOVE: usize = 6;
+const OWN: usize = 7;
 const PICK_UP: usize = 8;
-const DEPOSIT: usize = 11;
-const VOID: usize = 15;
+const DEPOSIT: usize = 9;
+const VOID: usize = 10;
+const FOLLOW: usize = 11;
+const ENDER: usize = 12;
+const FILTER: usize = 13;
+/// The menu's buttons: its first two rows.
+const MENU_BUTTONS: usize = 18;
 
-/// Who has which doll's menu open, and its window.
+/// The end of the menu's title, by which the client knows it.
+pub const TITLE_END: &str = " - Menu";
+
+/// Who has which doll's menu open: player -> (window, doll).
 static OPEN: LazyLock<Mutex<HashMap<u128, (i32, u32)>>> = LazyLock::new(Default::default);
-/// Menus asked for by a click, opened next tick: (player, doll).
-pub(crate) static PENDING: Mutex<Vec<(u128, u32)>> = Mutex::new(Vec::new());
+/// Menus asked for by a click, opened in the doll's tick: (player, doll).
+static PENDING: Mutex<Vec<(u128, u32)>> = Mutex::new(Vec::new());
+/// Button clicks the clients sent: (player, button, shift).
+static CLICKS: Mutex<Vec<(u128, usize, bool, bool)>> = Mutex::new(Vec::new());
 
 pub(crate) fn ask(player: u128, doll: u32) {
     PENDING.lock().ok().map(|mut p| p.push((player, doll)));
@@ -38,9 +54,56 @@ pub(crate) fn take_pending() -> Vec<(u128, u32)> {
     PENDING.lock().map(|mut p| std::mem::take(&mut *p)).unwrap_or_default()
 }
 
-/// The doll whose menu `player` has open in `window`.
-pub(crate) fn open_in(player: u128, window: i32) -> Option<u32> {
-    OPEN.lock().ok()?.get(&player).filter(|(w, _)| *w == window).map(|(_, id)| *id)
+pub(crate) fn clicked(player: u128, slot: usize, shift: bool, right: bool) {
+    if let Ok(mut c) = CLICKS.lock()
+        && c.len() < 64
+        && slot < doll_menu::BUTTON_SLOTS
+    {
+        c.push((player, slot, shift, right));
+    }
+}
+
+pub(crate) fn take_clicks() -> Vec<(u128, usize, bool, bool)> {
+    CLICKS.lock().map(|mut c| std::mem::take(&mut *c)).unwrap_or_default()
+}
+
+/// The menu `player` has open: its window and doll.
+pub(crate) fn open_of(player: u128) -> Option<(i32, u32)> {
+    OPEN.lock().ok()?.get(&player).copied()
+}
+
+/// `player`'s menu `window` closed.
+pub(crate) fn closed(player: u128, window: i32) {
+    let Ok(mut open) = OPEN.lock() else { return };
+    if let Some((w, doll)) = open.get(&player).copied()
+        && w == window
+    {
+        open.remove(&player);
+        if !open.values().any(|(_, d)| *d == doll) {
+            doll_menu::forget_buttons(doll);
+        }
+    }
+}
+
+/// Client: the menu's button under the mouse, if `screen` is a doll's menu.
+pub(crate) fn button_at(host: &dyn mod_api::ClientHost, screen: &mod_api::ScreenView<'_>) -> Option<usize> {
+    if !screen.menu.is_some_and(|m| m.starts_with("alice_dolls_native:inventory_")) {
+        return None;
+    }
+    let title = screen.title.and_then(|t| host.text_string(t).ok())?;
+    let count = if title.ends_with(TITLE_END) {
+        MENU_BUTTONS
+    } else if title.ends_with(crate::filter::TITLE_END) {
+        doll_menu::BUTTON_SLOTS
+    } else {
+        return None;
+    };
+    let [mx, my] = screen.mouse;
+    (0..count).find(|i| {
+        let x = screen.rect[0] + 8.0 + 18.0 * (i % 9) as f32;
+        let y = screen.rect[1] + 18.0 + 18.0 * (i / 9) as f32;
+        (x..x + 16.0).contains(&mx) && (y..y + 16.0).contains(&my)
+    })
 }
 
 fn named(item: &str, text: &str) -> Option<ItemStack> {
@@ -69,12 +132,15 @@ fn where_is(host: &dyn ServerHost, id: u32) -> Option<(String, [f64; 3])> {
     Some((entity.level(host)?.dimension_id().to_owned(), entity.position(host)?))
 }
 
-fn items(host: &dyn ServerHost, id: u32, data: &DollData) -> Vec<Option<ItemStack>> {
+fn is_storage(name: &str) -> bool {
+    name == goals::RUSSIA || name == goals::MOSCOW
+}
+
+fn buttons(host: &dyn ServerHost, id: u32, data: &DollData) -> Vec<Option<ItemStack>> {
     let doll = crate::doll_of(host, id);
     let name = doll.map_or("Doll", |d| d.name);
-    let mut row = vec![None; 18];
-    let mode = if name == goals::YUKARI { "Follow mode (her only one)" } else { crate::mode_name(data.mode) };
-    row[MODE] = named(mode_icon(data.mode), &format!("Mode: {mode} (click: next)"));
+    let mut row = vec![named("minecraft:gray_stained_glass_pane", " "); MENU_BUTTONS];
+    row[MODE] = named(mode_icon(data.mode), &format!("{} (click: next)", crate::mode_name(data.mode)));
     let nearest = where_is(host, id).and_then(|(dim, at)| crate::nearest_anchor(&dim, data.owner, at));
     let anchor = match (data.anchor, nearest) {
         (Some(now), Some(near)) if now == near => format!("Anchored at {}", place(now)),
@@ -84,7 +150,6 @@ fn items(host: &dyn ServerHost, id: u32, data: &DollData) -> Vec<Option<ItemStac
     };
     row[ANCHOR] = named(if nearest.is_some() { crate::ANCHOR } else { "minecraft:barrier" }, &anchor);
     row[INVENTORY] = named("minecraft:chest", "Inventory");
-    row[BAUBLES] = named("alice_dolls:item_magnet_bauble", "Baubles");
     row[WORK] = named(
         if data.enabled { "minecraft:redstone_torch" } else { "minecraft:lever" },
         if data.enabled { "Work AI: ON (click to turn off)" } else { "Work AI: OFF (click to turn on)" },
@@ -95,11 +160,13 @@ fn items(host: &dyn ServerHost, id: u32, data: &DollData) -> Vec<Option<ItemStac
     );
     row[CHAT] = named("minecraft:book", &format!("Chat level: {} (click: next)", data.chat_level));
     let (level, into, need) = crate::favour_level(data.favour);
-    row[LOVE] = if name == goals::ALICE {
-        named("minecraft:string", "Your other dolls")
-    } else {
-        named("minecraft:poppy", &format!("Love level {level} ({into}/{need})"))
-    };
+    row[LOVE] = named("minecraft:poppy", &format!("Love level {level} ({into}/{need})"));
+    match name {
+        goals::ALICE => row[OWN] = named("minecraft:string", "Your other dolls"),
+        goals::YUKARI => row[OWN] = named("minecraft:ender_pearl", "Gaps: the travel screen"),
+        goals::JOON => row[OWN] = named("minecraft:emerald", "Her trades"),
+        _ => {}
+    }
     row[PICK_UP] = named(doll.map_or(crate::ANCHOR, |d| d.item), &format!("Pick up {name}"));
     row[DEPOSIT] = if data.no_deposit {
         named("minecraft:barrel", "Keeps what she carries: click to empty it into the chest by her anchor")
@@ -112,6 +179,26 @@ fn items(host: &dyn ServerHost, id: u32, data: &DollData) -> Vec<Option<ItemStac
         } else {
             named("minecraft:lava_bucket", "Voiding stone and earth: click to keep it")
         };
+    }
+    if is_storage(name) {
+        let following = (data.bound != 0)
+            .then(|| crate::doll_by_uuid(data.bound))
+            .flatten()
+            .and_then(|other| crate::doll_of(host, other))
+            .map(|d| d.name);
+        let text = match following {
+            Some(other) => format!("Following {other} (click: your next doll; shift-click: you again)"),
+            None => "Following you (click: follow one of your dolls)".to_owned(),
+        };
+        row[FOLLOW] = named("minecraft:lead", &text);
+    }
+    if name == goals::MOSCOW {
+        row[ENDER] = named("minecraft:ender_chest", "Your ender chest");
+    }
+    if name != goals::JOON {
+        let set = data.filter.iter().flatten().count();
+        let kind = if data.whitelist { "whitelist" } else { "blacklist" };
+        row[FILTER] = named("minecraft:cauldron", &format!("Void filter: {set} items, {kind} (click to open)"));
     }
     row
 }
@@ -128,20 +215,23 @@ impl Mod {
             return;
         }
         let name = crate::doll_of(host, id).map_or("Doll", |d| d.name);
-        let row = items(host, id, &data);
-        let Some(window) = host.open_doll_view(player, 2, Text::literal(name), row) else { return };
+        doll_menu::set_buttons(id, buttons(host, id, &data));
+        let title = Text::literal(format!("{name}{TITLE_END}"));
+        let Some(window) = doll_menu::open_panel(host, player, id, title, name == goals::JOON) else { return };
         OPEN.lock().ok().map(|mut o| o.insert(player, (window, id)));
     }
 
-    pub(crate) fn panel_clicked(&self, host: &mut dyn ServerHost, player: u128, id: u32, slot: i32) {
-        let Ok(slot) = usize::try_from(slot) else { return };
-        if slot >= 18 {
+    pub(crate) fn panel_clicked(&self, host: &mut dyn ServerHost, player: u128, window: i32, id: u32, slot: usize, shift: bool) {
+        if slot >= MENU_BUTTONS {
             return;
         }
         let holder = Holder::Entity(id);
-        if host.entity(id).is_none() || !DOLL.has(host, holder).unwrap_or(false) {
+        let close = |host: &mut dyn ServerHost| {
             OPEN.lock().ok().map(|mut o| o.remove(&player));
             host.close_menu(player);
+        };
+        if host.entity(id).is_none() || !DOLL.has(host, holder).unwrap_or(false) {
+            close(host);
             return;
         }
         let mut data = DOLL.get(host, holder).unwrap_or_default();
@@ -150,12 +240,8 @@ impl Mod {
         }
         let Some(p) = view(host, player) else { return };
         let name = crate::doll_of(host, id).map_or("Doll", |d| d.name);
-        let close = |host: &mut dyn ServerHost| {
-            OPEN.lock().ok().map(|mut o| o.remove(&player));
-            host.close_menu(player);
-        };
         match slot {
-            MODE if name != goals::YUKARI => {
+            MODE => {
                 data.mode = crate::next_mode_of(name, data.mode);
                 if data.mode == goals::PATROL
                     && let Some((dim, at)) = where_is(host, id)
@@ -168,25 +254,17 @@ impl Mod {
                 crate::say(host, id, &data, 1, crate::mode_name(data.mode));
                 crate::click(host, id);
             }
-            ANCHOR => {
-                let nearest = where_is(host, id).and_then(|(dim, at)| crate::nearest_anchor(&dim, player, at));
-                match nearest {
-                    Some(at) => {
-                        data.anchor = Some(at);
-                        crate::say(host, id, &data, 1, &format!("Anchored at {}", place(at)));
-                        crate::click(host, id);
-                    }
-                    None => host.action_bar(player, Text::literal(format!("{name} : there is no doll anchor of yours in range"))),
+            ANCHOR => match where_is(host, id).and_then(|(dim, at)| crate::nearest_anchor(&dim, player, at)) {
+                Some(at) => {
+                    data.anchor = Some(at);
+                    crate::say(host, id, &data, 1, &format!("Anchored at {}", place(at)));
+                    crate::click(host, id);
                 }
-            }
+                None => host.action_bar(player, Text::literal(format!("{name} : there is no doll anchor of yours in range"))),
+            },
             INVENTORY => {
                 close(host);
                 crate::PENDING.lock().ok().map(|mut q| q.push((player, id)));
-                return;
-            }
-            BAUBLES => {
-                close(host);
-                crate::PENDING_BAUBLES.lock().ok().map(|mut q| q.push((player, id)));
                 return;
             }
             WORK => {
@@ -203,9 +281,20 @@ impl Mod {
                 data.chat_level = (data.chat_level + 1) % 4;
                 crate::click(host, id);
             }
-            LOVE if name == goals::ALICE => {
+            OWN if name == goals::ALICE => {
                 close(host);
                 crate::PENDING_ALICE.lock().ok().map(|mut q| q.push(player));
+                return;
+            }
+            OWN if name == goals::YUKARI => {
+                close(host);
+                // Yukari Gaps opens its travel screen from her when the client asks it to.
+                crate::send_doll_packet(host, player, crate::net::GAPS, &id.to_le_bytes());
+                return;
+            }
+            OWN if name == goals::JOON => {
+                close(host);
+                crate::joon_play::PENDING_JOON.lock().ok().map(|mut q| q.push((player, id, crate::joon_play::View::Edit)));
                 return;
             }
             PICK_UP => {
@@ -224,12 +313,33 @@ impl Mod {
                 crate::say(host, id, &data, 1, if data.keep_rock { "Keeping stone and earth" } else { "Voiding stone and earth" });
                 crate::click(host, id);
             }
+            FOLLOW if is_storage(name) => {
+                if shift {
+                    data.bound = 0;
+                    goals::set_bound(id, None);
+                    crate::say(host, id, &data, 1, "Unbound: back to looking after you");
+                    crate::click(host, id);
+                } else {
+                    self.next_bound(host, id, &mut data, &p);
+                }
+            }
+            ENDER if name == goals::MOSCOW => {
+                close(host);
+                let _ = DOLL.set(host, holder, data);
+                self.at_doll(host, id, crate::ORDER_WAIT, Box::new(move |m: &Mod, host: &mut dyn ServerHost| m.open_ender(host, player, id)));
+                return;
+            }
+            FILTER if name != goals::JOON => {
+                OPEN.lock().ok().map(|mut o| o.remove(&player));
+                self.open_filter(host, player, id);
+                return;
+            }
             _ => return,
         }
         crate::tell_state(id, &data);
-        let row = items(host, id, &data);
+        doll_menu::set_buttons(id, buttons(host, id, &data));
         let _ = DOLL.set(host, holder, data);
-        host.update_doll_view(player, row);
+        doll_menu::refresh_panel(host, player, id, window, name == goals::JOON);
         crate::player_sound(host, &p.dimension, "minecraft:ui.button.click", p.position, 0.4, 1.2);
     }
 }

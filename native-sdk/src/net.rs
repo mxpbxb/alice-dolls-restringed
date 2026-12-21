@@ -14,6 +14,12 @@ pub const ROCK_SWITCH: &str = "alice_dolls_native:rock_switch";
 pub const SCROLL: &str = "alice_dolls_native:scroll";
 /// From a client: the ender chest tab on Moscow's screen clicked.
 pub const ENDER: &str = "alice_dolls_native:ender";
+/// Client to server: a button of a doll's menu or filter screen was clicked: [button, shift, right].
+pub const PANEL: &str = "alice_dolls_native:panel";
+/// Server to client: ask Yukari Gaps for the travel screen from this Yukari Doll (her id, u32 LE).
+pub const GAPS: &str = "alice_dolls_native:gaps";
+/// Yukari Gaps' own request for that, which the client sends on.
+pub const GAPS_DOLL: &str = "yukari_gap_native:doll";
 /// A click on Moscow's screen the server does itself (her slots hold more than a stack).
 pub const BIG_CLICK: &str = "alice_dolls_native:big_click";
 
