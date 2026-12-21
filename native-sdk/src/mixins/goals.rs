@@ -4926,6 +4926,14 @@ impl Goal for Driven {
         m.yaw = drive.yaw;
         m.head_yaw = drive.yaw;
         m.head_pitch = drive.pitch;
+        if drive.fly {
+            let [x, y, z] = drive_move(&drive);
+            m.no_gravity = true;
+            m.fall_distance = 0.0;
+            m.velocity = horizon_core::geometry::Vec3::new(x, y, z);
+            return;
+        }
+        m.no_gravity = false;
         let [x, z] = drive_push(&drive);
         let moving = x != 0.0 || z != 0.0;
         m.velocity.x = x;

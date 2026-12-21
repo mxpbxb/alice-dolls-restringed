@@ -2,7 +2,7 @@
 //! it, and with a Camera Extension beside it they see through her eyes. The parts and the Controller
 //! are Kappa Tech's; only Nitori takes them for now. She walks, jumps, and a little at a time mines
 //! what an iron pickaxe would and builds from her own row, for her own power.
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{LazyLock, Mutex};
 
 use mod_api::{BlockFace, ClientHost, ClipBlock, ClipFluid, Holder, Host, HostBlockStates, LevelRef, ServerHost, Text};
@@ -30,6 +30,8 @@ const MINE_SPEED: f32 = 3.0;
 const BUILD_EVERY: u8 = 5;
 /// Ticks without a word from her driver, or without her, before she is let go.
 const QUIET: u32 = 100;
+/// The most inputs kept waiting for her ticks.
+const QUEUE: usize = 8;
 const GONE: u32 = 40;
 
 pub(crate) fn is_extension(item: &str) -> bool {
@@ -51,16 +53,19 @@ struct Dig {
 
 struct Session {
     doll: u32,
+    /// The input she moved by last tick, and those come since, one a tick in order, so she
+    /// moves just as her driver's screen guessed she would.
     input: RemoteInput,
+    queue: VecDeque<RemoteInput>,
+    leave: bool,
     /// Wheel turns not applied yet.
     turn: i32,
     slot: usize,
     dig: Option<Dig>,
     cool: u8,
-    /// Ticks since her driver's last message, since her own last tick, and since their last update.
+    /// Ticks since her driver's last message, and since her own last tick; the view last sent.
     quiet: u32,
     unseen: u32,
-    since: u32,
     sent: Vec<u8>,
 }
 
@@ -79,7 +84,12 @@ pub(crate) fn receive_input(player: u128, input: RemoteInput) {
     {
         s.turn = (s.turn + i32::from(input.turn)).clamp(-64, 64);
         // Letting go isn't lost to a later message of the same tick.
-        s.input = RemoteInput { leave: input.leave || s.input.leave, ..input };
+        s.leave |= input.leave;
+        // A client far ahead (a lag spike) skips to its newest few.
+        while s.queue.len() >= QUEUE {
+            s.queue.pop_front();
+        }
+        s.queue.push_back(input);
         s.quiet = 0;
     }
 }
@@ -135,7 +145,7 @@ pub(crate) fn start(host: &mut dyn ServerHost, player: u128, doll: u32) {
     let input = RemoteInput { yaw: look[0], pitch: look[1], ..RemoteInput::default() };
     goals::set_drive(doll, Some(drive(&input)));
     let Ok(mut all) = SESSIONS.lock() else { return };
-    all.insert(player, Session { doll, input, turn: 0, slot: 0, dig: None, cool: 0, quiet: 0, unseen: 0, since: 0, sent: Vec::new() });
+    all.insert(player, Session { doll, input, queue: VecDeque::new(), leave: false, turn: 0, slot: 0, dig: None, cool: 0, quiet: 0, unseen: 0, sent: Vec::new() });
     drop(all);
     bar(host, player, if camera { "Driving Nitori: sneak to let go" } else { "Driving Nitori without a camera: sneak to let go" });
 }
@@ -160,7 +170,7 @@ pub(crate) fn call(host: &mut dyn ServerHost, player: u128) {
 }
 
 fn drive(i: &RemoteInput) -> goals::Drive {
-    goals::Drive { forward: f32::from(i.forward), left: f32::from(i.left), jump: i.jump, yaw: i.yaw, pitch: i.pitch }
+    goals::Drive { forward: f32::from(i.forward), left: f32::from(i.left), jump: i.jump, yaw: i.yaw, pitch: i.pitch, fly: i.fly, down: i.down }
 }
 
 fn crack(host: &mut dyn ServerHost, level: LevelRef, doll: u32, dig: &Dig, stage: i32) {
@@ -217,9 +227,15 @@ pub(crate) fn doll_tick(host: &mut dyn ServerHost, id: u32) {
         let turn = std::mem::take(&mut s.turn);
         s.slot = turned(s.slot, turn);
         s.cool = s.cool.saturating_sub(1);
-        Some((*player, s.input, s.slot, s.cool, s.dig.take()))
+        // Her position now is after the input she moved by last tick.
+        let ack = s.input.seq;
+        if let Some(next) = s.queue.pop_front() {
+            s.input = next;
+        }
+        s.input.leave |= std::mem::take(&mut s.leave);
+        Some((*player, s.input, s.slot, s.cool, s.dig.take(), ack))
     });
-    let Some((player, input, slot, cool, dig)) = found else {
+    let Some((player, mut input, slot, cool, dig, ack)) = found else {
         goals::set_drive(id, None);
         return;
     };
@@ -231,27 +247,25 @@ pub(crate) fn doll_tick(host: &mut dyn ServerHost, id: u32) {
     if input.leave || !alive || !holds_controller(host, player) {
         return end(host, player, "Let go of Nitori");
     }
+    // Flight runs on her power, a little each tick; out of it, she comes down.
+    input.fly = input.fly && goals::spend_energy(id, goals::NITORI_FLY_FE);
     goals::set_drive(id, Some(drive(&input)));
     let Some(level) = host.entity(id).and_then(|e| e.level(host)) else { return };
     let dig = mine(host, player, id, level, &input, dig);
     let placed = input.place && !input.mine && cool == 0 && place(host, player, id, level, &input, slot);
     let row: Vec<net::Shown> =
         goals::inventory(id).unwrap_or_default().iter().take(SLOTS).map(|s| s.as_ref().map(|s| (s.item.clone(), s.count))).collect();
-    let view = net::encode_remote(Some(&Remote { id, camera, fe: goals::energy(id).unwrap_or(0), slot: slot as u8, row }));
+    let eye = host.entity(id).and_then(|e| e.eye_position(host)).unwrap_or_default();
+    let view = net::encode_remote(Some(&Remote { id, camera, fe: goals::energy(id).unwrap_or(0), slot: slot as u8, row, eye, ack, fly: input.fly }));
     let send = SESSIONS.lock().is_ok_and(|mut all| {
         let Some(s) = all.get_mut(&player) else { return false };
         s.dig = dig;
         if placed {
             s.cool = BUILD_EVERY;
         }
-        s.since += 1;
-        // Again each second, so a client that missed one isn't left guessing.
-        let send = s.sent != view || s.since >= 20;
-        if send {
-            s.since = 0;
-            s.sent.clone_from(&view);
-        }
-        send
+        // Every tick: her driver's screen keeps up with her from it.
+        s.sent.clone_from(&view);
+        true
     });
     if send {
         send_doll_packet(host, player, net::REMOTE, &view);
@@ -488,6 +502,34 @@ struct Driving {
     armed: bool,
     /// Client ticks since the server last spoke of her.
     quiet: u32,
+    /// The last input sent, and those the server hasn't moved her by yet, to guess where she is.
+    seq: u16,
+    unacked: VecDeque<(u16, goals::Drive)>,
+    /// Flying (jump twice to start or stop), ticks to a second jump, and the jump key last tick.
+    fly: bool,
+    jump_window: u8,
+    jump_was: bool,
+    /// Ticks since flight was asked for, so a refusal (no power) ends it.
+    asked: u32,
+}
+
+/// Whether input `a` came after `b`, round the wrap.
+fn after(a: u16, b: u16) -> bool {
+    (a.wrapping_sub(b) as i16) > 0
+}
+
+/// Where her eyes will be once the server has used every input sent: where it last put them,
+/// and each later input's move. Walking, only flight moves her up or down here.
+fn guess(eye: [f64; 3], ack: u16, unacked: &VecDeque<(u16, goals::Drive)>) -> [f64; 3] {
+    let mut at = eye;
+    for (_, d) in unacked.iter().filter(|(seq, _)| after(*seq, ack)) {
+        let step = goals::drive_move(d);
+        for i in 0..3 {
+            at[i] += step[i];
+        }
+    }
+    // A long way off (blocked by a wall, say), the server's word stands.
+    if (0..3).map(|i| (at[i] - eye[i]).powi(2)).sum::<f64>() > 36.0 { eye } else { at }
 }
 
 static DRIVING: Mutex<Option<Driving>> = Mutex::new(None);
@@ -498,6 +540,8 @@ pub(crate) fn receive_state(data: &[u8]) {
         None => *d = None,
         Some(view) => match d.as_mut().filter(|d| d.view.id == view.id) {
             Some(d) => {
+                let ack = view.ack;
+                d.unacked.retain(|(seq, _)| after(*seq, ack));
                 d.view = view;
                 d.quiet = 0;
             }
@@ -584,6 +628,7 @@ pub(crate) fn take_keys(event: &mut mod_api::MovementInputEvent) {
     d.keys.forward = way(event.forward_key, event.backward_key);
     d.keys.left = way(event.left_key, event.right_key);
     d.keys.jump = event.jump;
+    d.keys.down = event.sprint;
     d.keys.leave |= event.sneak;
     event.forward = 0.0;
     event.strafe = 0.0;
@@ -619,15 +664,42 @@ pub(crate) fn client_tick(host: &mut dyn ClientHost) {
             *slot = None;
             return;
         }
-        let eye = host.entity(d.view.id).and_then(|e| e.eye_position(host));
-        d.eyes = eye.map(|at| [d.eyes.map_or(at, |e| e[1]), at]);
         d.armed |= !using;
         let keys = std::mem::take(&mut d.keys);
         let turn = std::mem::take(&mut d.turn) as i8;
         // With a screen open she stands still.
         let keys = if playing { keys } else { RemoteInput { leave: keys.leave, ..RemoteInput::default() } };
+        // Jump twice quickly to fly, and again to land.
+        d.jump_window = d.jump_window.saturating_sub(1);
+        if keys.jump && !d.jump_was {
+            if d.jump_window > 0 {
+                d.fly = !d.fly;
+                d.asked = 0;
+                d.jump_window = 0;
+            } else {
+                d.jump_window = 7;
+            }
+        }
+        d.jump_was = keys.jump;
+        d.asked += 1;
+        if d.fly && !d.view.fly && d.asked > 40 {
+            d.fly = false;
+        }
         let [yaw, pitch] = look.unwrap_or_default();
-        RemoteInput { mine: playing && attack, place: playing && using && d.armed, turn, yaw, pitch, ..keys }
+        d.seq = d.seq.wrapping_add(1);
+        let input = RemoteInput { mine: playing && attack, place: playing && using && d.armed, turn, yaw, pitch, seq: d.seq, fly: d.fly, down: d.fly && keys.down, ..keys };
+        d.unacked.push_back((d.seq, drive(&input)));
+        while d.unacked.len() > 100 {
+            d.unacked.pop_front();
+        }
+        // The camera goes where she will be, not where the server last saw her.
+        let at = if d.view.eye == [0.0; 3] {
+            host.entity(d.view.id).and_then(|e| e.eye_position(host))
+        } else {
+            Some(guess(d.view.eye, d.view.ack, &d.unacked))
+        };
+        d.eyes = at.map(|at| [d.eyes.map_or(at, |e| e[1]), at]);
+        input
     };
     let _ = host.send_payload_to_server(
         &mod_api::PayloadId(net::REMOTE_INPUT.into()),
@@ -637,9 +709,9 @@ pub(crate) fn client_tick(host: &mut dyn ClientHost) {
 
 /// The block she would mine or build on, outlined as the game outlines the player's own.
 pub(crate) fn draw_aim(host: &dyn ClientHost, draw: &mut dyn mod_api::WorldDrawContext) {
-    let Some(id) = DRIVING.lock().ok().and_then(|d| d.as_ref().map(|d| d.view.id)) else { return };
+    let Some((id, guessed)) = DRIVING.lock().ok().and_then(|d| d.as_ref().map(|d| (d.view.id, d.eyes.map(|e| e[1])))) else { return };
     let Some(her) = host.entity(id) else { return };
-    let (Some(eye), Some(level)) = (her.eye_position(host), her.level(host)) else { return };
+    let (Some(eye), Some(level)) = (guessed.or_else(|| her.eye_position(host)), her.level(host)) else { return };
     let Some([yaw, pitch]) = host.local_player().and_then(|p| p.entity().rotation(host)) else { return };
     let Some(hit) = aim(host, level, eye, yaw, pitch) else { return };
     let boxes = level.block_state(host, hit.block).and_then(|s| host.state_outline(s)).unwrap_or_default();
@@ -660,7 +732,8 @@ pub(crate) fn draw_hud(host: &dyn ClientHost, draw: &mut dyn mod_api::DrawContex
     let Some(v) = DRIVING.lock().ok().and_then(|d| d.as_ref().map(|d| d.view.clone())) else { return };
     let [w, _] = draw.size();
     let (x, y) = ((w / 2.0 - 81.0).round(), 18.0);
-    let line = format!("Nitori  {} / {} FE  ·  sneak to let go", v.fe, goals::NITORI_FE);
+    let flying = if v.fly { "flying (jump twice to land)  ·  " } else { "jump twice to fly  ·  " };
+    let line = format!("Nitori  {} / {} FE  ·  {flying}sneak to let go", v.fe, goals::NITORI_FE);
     let tw = draw.text_width(&line);
     draw.text(&line, [(w - tw) / 2.0, y - 12.0], 0xFF7F_F5B8, true);
     for i in 0..SLOTS {
@@ -737,6 +810,33 @@ mod tests {
         assert_eq!(push(0.0, 1.0, 0.0), [200, 0]);
         assert_eq!(push(1.0, 1.0, 0.0), [141, 141]);
         assert_eq!(push(0.0, 0.0, 45.0), [0, 0]);
+    }
+}
+
+#[cfg(test)]
+mod guess_tests {
+    use super::*;
+
+    #[test]
+    fn the_camera_runs_ahead_by_what_the_server_has_not_used() {
+        let walk = goals::Drive { forward: 1.0, ..goals::Drive::default() };
+        let sent: VecDeque<(u16, goals::Drive)> = (1..=5).map(|s| (s, walk)).collect();
+        // Inputs 4 and 5 not used yet: two steps south of the server's eye.
+        let at = guess([0.0, 64.0, 0.0], 3, &sent);
+        assert_eq!(at.map(|v| (v * 100.0).round() as i32), [0, 6400, 40]);
+        // Round the wrap too.
+        assert!(after(2, 65_530));
+        assert!(!after(65_530, 2));
+    }
+
+    #[test]
+    fn flying_she_climbs_and_goes_where_she_looks() {
+        let up = goals::Drive { jump: true, fly: true, ..goals::Drive::default() };
+        assert_eq!(goals::drive_move(&up).map(|v| (v * 100.0).round() as i32), [0, 25, 0]);
+        let dive = goals::Drive { forward: 1.0, pitch: 90.0, fly: true, ..goals::Drive::default() };
+        assert_eq!(goals::drive_move(&dive).map(|v| (v * 100.0).round() as i32), [0, -30, 0]);
+        let walk = goals::Drive { forward: 1.0, pitch: 90.0, ..goals::Drive::default() };
+        assert_eq!(goals::drive_move(&walk)[1], 0.0);
     }
 }
 

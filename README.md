@@ -75,8 +75,8 @@ your back, some dolls help you:
 | Eirin | Regeneration II | Regeneration IV |
 | Aya | Speed II, and two levels more for each other Aya | counts as two Ayas |
 
-Wear Russia or Moscow on your back and press N to open her inventory as a backpack, with Moscow's
-ender chest tab too. With something in both back slots, N opens the first and Sneak + N the second.
+Wear Russia or Moscow on your back and press B to open her inventory as a backpack, with Moscow's
+ender chest tab too. With something in both back slots, B opens the first and Sneak + B the second.
 
 Each player can have one Horai out at a time (in any of its three forms), and two each of
 Patchouli, Reimu, Marisa, Yuuka and Wakasagi.
@@ -122,7 +122,7 @@ Under everything else on a doll's screen is a row of nine chip slots for extensi
 are Nitori's, from Kappa Tech (0.12.0 or later): a **Remote Receiver**, so her owner can drive her with a
 Remote Controller, and a **Camera Extension**, so they see through her eyes while they do. Driven, she
 walks, jumps, mines up to what an iron pickaxe does (at half its speed) and builds from her row, for 100 FE
-a block, within 64 blocks of her owner. Sneak to let go. A picked-up doll keeps its parts.
+a block, within 64 blocks of her owner. Jump twice to fly as her, at 2 FE a tick: forward goes where you look, jump climbs and sprint sinks; jump twice again to land. Sneak to let go. A picked-up doll keeps its parts.
 
 ## Credits
 

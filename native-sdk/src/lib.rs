@@ -4691,7 +4691,7 @@ impl Hooks for Mod {
         doll_menu::register(reg);
         let _ = BELL_TICKETS.set(reg.register_ticket_controller("bell", true));
         reg.register_key_mapping(
-            mod_api::KeyRegistration::new(BACK_KEY, "key.keyboard.n")
+            mod_api::KeyRegistration::new(BACK_KEY, "key.keyboard.b")
                 .label("key.alice_dolls_native.open_back")
                 .context(mod_api::KeyConflictContext::InGame),
         );

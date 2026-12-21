@@ -1861,6 +1861,9 @@ pub struct Drive {
     pub jump: bool,
     pub yaw: f32,
     pub pitch: f32,
+    /// She flies: no gravity, forward goes where her driver looks, jump climbs and `down` sinks.
+    pub fly: bool,
+    pub down: bool,
 }
 
 /// The dolls being driven: the api crate writes it, her goal moves her by it.
@@ -1885,6 +1888,27 @@ pub fn driven(id: u32) -> bool {
 
 /// A walking pace, in blocks a tick.
 pub const DRIVE_SPEED: f64 = 0.2;
+
+/// Flying: blocks a tick along the look, and up or down.
+pub const FLY_SPEED: f64 = 0.3;
+pub const FLY_CLIMB: f64 = 0.25;
+/// What a tick of flight costs her: 40 FE a second.
+pub const NITORI_FLY_FE: u32 = 2;
+
+/// Where `drive` moves a doll this tick: x, y and z in blocks. Walking it has no say in y.
+pub fn drive_move(drive: &Drive) -> [f64; 3] {
+    if !drive.fly {
+        let [x, z] = drive_push(drive);
+        return [x, 0.0, z];
+    }
+    let (f, l) = (f64::from(drive.forward), f64::from(drive.left));
+    let len = (f * f + l * l).sqrt();
+    let k = if len < 1e-3 { 0.0 } else { FLY_SPEED / len.max(1.0) };
+    let (sin, cos) = f64::from(drive.yaw).to_radians().sin_cos();
+    let (sp, cp) = f64::from(drive.pitch).to_radians().sin_cos();
+    let climb = f64::from(i8::from(drive.jump) - i8::from(drive.down)) * FLY_CLIMB;
+    [(l * cos - f * cp * sin) * k, -f * sp * k + climb, (f * cp * cos + l * sin) * k]
+}
 
 /// Where `drive` pushes a doll: x and z, in blocks a tick, no faster slantwise.
 pub fn drive_push(drive: &Drive) -> [f64; 2] {
