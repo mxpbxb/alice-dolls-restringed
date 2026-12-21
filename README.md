@@ -61,7 +61,7 @@ it says so when there is none), its inventory, its work AI, the experience it ho
 it), its chat level, its love level, its own screen (Alice's panel, Yukari's gaps, Joon's trades) and
 a button to pick it up; then whether it empties what it carries into the chest by its anchor, a
 Diamond or Netherite Horai's keep-or-void switch for the stone and earth it digs, the doll Russia or
-Moscow follows (click for your next doll, shift-click to have her follow you again), Moscow's ender
+Moscow follows (click for your next doll, shift-click to have her follow you again), whether Russia or Moscow picks up dropped items (the minecart switch; off, it leaves them where they lie), Moscow's ender
 chest, and its void filter. Under the buttons are its bauble grid and its row of extension chips,
 which you put in and take out right there; its inventory screen is its storage alone. With a Doll
 Core you turn its AI on or off; with a chest you open its inventory.

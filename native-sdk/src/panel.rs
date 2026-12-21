@@ -4,7 +4,7 @@
 //! range, or word that there is none), her inventory, her work AI, her experience, her chat level,
 //! her love, her own screen (Alice's panel, Yukari's gaps, Joon's trades) and picking her up; under
 //! them whether she empties into the chest by her anchor, a quarrying Horai's keep-or-void switch,
-//! the doll a storage doll follows, and Moscow's ender chest.
+//! the doll a storage doll follows and whether it picks up dropped items, and Moscow's ender chest.
 //!
 //! The screen's slots are the doll's (`doll_menu::open_panel`); a click on a button is caught by the
 //! client and sent here (`net::PANEL`), as the slots' own clicks never reach the mod.
@@ -33,6 +33,7 @@ const VOID: usize = 10;
 const FOLLOW: usize = 11;
 const ENDER: usize = 12;
 const FILTER: usize = 13;
+const COLLECT: usize = 14;
 /// The menu's buttons: its first two rows.
 const MENU_BUTTONS: usize = 18;
 
@@ -191,6 +192,11 @@ fn buttons(host: &dyn ServerHost, id: u32, data: &DollData) -> Vec<Option<ItemSt
             None => "Following you (click: follow one of your dolls)".to_owned(),
         };
         row[FOLLOW] = named("minecraft:lead", &text);
+        row[COLLECT] = if data.no_collect {
+            named("minecraft:minecart", "Leaves dropped items: click to pick them up")
+        } else {
+            named("minecraft:hopper_minecart", "Picks up dropped items: click to leave them")
+        };
     }
     if name == goals::MOSCOW {
         row[ENDER] = named("minecraft:ender_chest", "Your ender chest");
@@ -305,6 +311,11 @@ impl Mod {
             DEPOSIT => {
                 data.no_deposit = !data.no_deposit;
                 crate::say(host, id, &data, 1, if data.no_deposit { "I'll keep what I carry" } else { "I'll empty into the chest by my anchor" });
+                crate::click(host, id);
+            }
+            COLLECT if is_storage(name) => {
+                data.no_collect = !data.no_collect;
+                crate::say(host, id, &data, 1, if data.no_collect { "I'll leave what's dropped" } else { "I'll pick up what's dropped" });
                 crate::click(host, id);
             }
             VOID if crate::has_rock_switch(name) => {

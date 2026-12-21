@@ -325,6 +325,8 @@ struct DollData {
     keep_rock: bool,
     /// It doesn't empty what it carries into the chest by its anchor.
     no_deposit: bool,
+    /// A storage doll leaves dropped items where they lie (its menu's switch).
+    no_collect: bool,
     /// Its void filter (`filter`): the items, each counted as its number.
     filter: Vec<Option<ItemStack>>,
     /// The filter keeps only its items (else it voids them).
@@ -369,6 +371,7 @@ impl Default for DollData {
             bound: 0,
             keep_rock: false,
             no_deposit: false,
+            no_collect: false,
             filter: vec![None; filter::CELLS],
             whitelist: false,
             baubles: vec![None; goals::BAUBLE_SLOTS],
@@ -407,6 +410,7 @@ fn encode(data: &DollData) -> Result<Compound, AttachmentError> {
         ("bound_low".into(), Tag::Long(data.bound as u64 as i64)),
         ("keep_rock".into(), Tag::Byte(i8::from(data.keep_rock))),
         ("no_deposit".into(), Tag::Byte(i8::from(data.no_deposit))),
+        ("no_collect".into(), Tag::Byte(i8::from(data.no_collect))),
         ("Baubles".into(), stacks::encode_items(&data.baubles)),
     ]
     .into();
@@ -490,6 +494,7 @@ fn decode(tag: &Compound) -> Result<DollData, AttachmentError> {
         },
         keep_rock: byte("keep_rock").is_some_and(|n| n != 0),
         no_deposit: byte("no_deposit").is_some_and(|n| n != 0),
+        no_collect: byte("no_collect").is_some_and(|n| n != 0),
         filter: stacks::decode_items(tag.get(&"Filter".into()), filter::CELLS),
         whitelist: byte("whitelist").is_some_and(|n| n != 0),
         baubles: stacks::decode_items(tag.get(&"Baubles".into()), 16),
@@ -6143,7 +6148,12 @@ impl Hooks for Mod {
         }
         // Every doll at work picks up what is dropped around it, but Yukari.
         let yukari = known(id).is_some_and(|k| k.doll.name == goals::YUKARI);
-        if !yukari && data.enabled && matches!(goals::base_mode(data.mode), goals::PATROL | goals::FOLLOW | goals::SECRET | goals::SECRET_ALL | goals::GIGA | goals::BLOOM) {
+        // A storage doll whose menu says so leaves them, and walks to none.
+        let no_collect = (moscow || russia) && data.no_collect;
+        if no_collect {
+            goals::set_item_target(id, None);
+        }
+        if !yukari && !no_collect && data.enabled && matches!(goals::base_mode(data.mode), goals::PATROL | goals::FOLLOW | goals::SECRET | goals::SECRET_ALL | goals::GIGA | goals::BLOOM) {
             // Russia and Moscow: round the doll they follow too, when it is here.
             let around = if moscow || russia {
                 UUIDS
@@ -6808,6 +6818,7 @@ mod tests {
             bound: 99 << 70 | 5,
             keep_rock: true,
             no_deposit: true,
+            no_collect: false,
             filter: { let mut f = vec![None; filter::CELLS]; f[2] = Some(ItemStack::new("minecraft:dirt", 5)); f },
             whitelist: true,
             baubles: { let mut b = vec![None; goals::BAUBLE_SLOTS]; b[0] = Some(ItemStack::new("alice_dolls:mute_bauble", 1)); b },
