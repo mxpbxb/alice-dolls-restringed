@@ -523,6 +523,17 @@ fn nearest_point(at: [f64; 3], points: impl IntoIterator<Item = [f64; 3]>) -> Op
     points.into_iter().min_by(|a, b| d2(a).total_cmp(&d2(b)))
 }
 
+static CATCH_ROLLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x9e37_79b9);
+
+/// What a catch gives in experience, as `FishingHook.retrieve` does: 1 to 6 points, by `roll`.
+fn fishing_xp(roll: u32) -> u32 {
+    let mut x = roll.wrapping_mul(0x9e37_79b9);
+    x ^= x >> 15;
+    x = x.wrapping_mul(0x2c1b_3c6d);
+    x ^= x >> 12;
+    1 + x % 6
+}
+
 /// How far round a doll it draws experience orbs in.
 const XP_REACH: f64 = 4.0;
 
@@ -5779,6 +5790,20 @@ impl Hooks for Mod {
             }
             goals::put_inventory(doll, items.clone());
             self.store_items(host, doll, items, false);
+            // And the experience a catch gives, as a player's rod does: kept for the glass bottle.
+            let xp = fishing_xp(CATCH_ROLLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) ^ doll);
+            self.at_doll(
+                host,
+                doll,
+                SAVE_WAIT,
+                Box::new(move |_: &Mod, host: &mut dyn ServerHost| {
+                    let holder = Holder::Entity(doll);
+                    if let Ok(mut data) = DOLL.get(host, holder) {
+                        data.xp = data.xp.saturating_add(xp);
+                        let _ = DOLL.set(host, holder, data);
+                    }
+                }),
+            );
         }
         let pending: Vec<(u128, u32)> = PENDING.lock().map(|mut p| std::mem::take(&mut *p)).unwrap_or_default();
         for (player, doll) in pending {
@@ -7148,6 +7173,12 @@ mod tests {
     fn the_gap_is_no_bauble_any_more() {
         assert!(!goals::is_bauble("alice_dolls:wireless_io"));
         assert!(goals::is_bauble("minecraft:totem_of_undying"));
+    }
+
+    #[test]
+    fn a_catch_gives_one_to_six_experience() {
+        let seen: std::collections::HashSet<u32> = (0..500).map(fishing_xp).collect();
+        assert_eq!(seen, (1..=6).collect());
     }
 
     #[test]
