@@ -1,7 +1,7 @@
 //! The Remote Controller: a doll's owner drives her with it. A Receiver in her extension row answers
 //! it, and with a Camera Extension beside it they watch from just behind her. The parts and the Controller
 //! are Kappa Tech's; only Nitori takes them for now. She walks, jumps, and a little at a time mines
-//! what an iron pickaxe would and builds from her own row, for her own power.
+//! what an iron pickaxe would (for her own power) and builds from her own row (free).
 use std::collections::{HashMap, VecDeque};
 use std::sync::{LazyLock, Mutex};
 
@@ -67,7 +67,14 @@ struct Session {
     quiet: u32,
     unseen: u32,
     sent: Vec<u8>,
+    /// Ticks to the next look at whether she may still be driven (her data, her driver's hand),
+    /// and whether she had a camera then: read every `RECHECK` ticks, not each one.
+    recheck: u8,
+    camera: bool,
 }
+
+/// How often a driven doll's data and her driver's Controller are looked at again, in ticks.
+const RECHECK: u8 = 10;
 
 /// Who drives which doll.
 static SESSIONS: LazyLock<Mutex<HashMap<u128, Session>>> = LazyLock::new(Default::default);
@@ -145,7 +152,7 @@ pub(crate) fn start(host: &mut dyn ServerHost, player: u128, doll: u32) {
     let input = RemoteInput { yaw: look[0], pitch: look[1], ..RemoteInput::default() };
     goals::set_drive(doll, Some(drive(&input)));
     let Ok(mut all) = SESSIONS.lock() else { return };
-    all.insert(player, Session { doll, input, queue: VecDeque::new(), leave: false, turn: 0, slot: 0, dig: None, cool: 0, quiet: 0, unseen: 0, sent: Vec::new() });
+    all.insert(player, Session { doll, input, queue: VecDeque::new(), leave: false, turn: 0, slot: 0, dig: None, cool: 0, quiet: 0, unseen: 0, sent: Vec::new(), recheck: 0, camera });
     drop(all);
     bar(host, player, if camera { "Driving Nitori: sneak to let go" } else { "Driving Nitori without a camera: sneak to let go" });
 }
@@ -233,19 +240,32 @@ pub(crate) fn doll_tick(host: &mut dyn ServerHost, id: u32) {
             s.input = next;
         }
         s.input.leave |= std::mem::take(&mut s.leave);
-        Some((*player, s.input, s.slot, s.cool, s.dig.take(), ack))
+        let check = s.recheck == 0;
+        s.recheck = if check { RECHECK } else { s.recheck - 1 };
+        Some((*player, s.input, s.slot, s.cool, s.dig.take(), ack, check, s.camera))
     });
-    let Some((player, mut input, slot, cool, dig, ack)) = found else {
+    let Some((player, mut input, slot, cool, dig, ack, check, mut camera)) = found else {
         goals::set_drive(id, None);
         return;
     };
-    let camera = match may_drive(host, player, id) {
-        Ok(camera) => camera,
-        Err(why) => return end(host, player, why),
-    };
-    let alive = host.player(player).and_then(|p| host.living(p.entity())).and_then(|l| l.alive(host)) == Some(true);
-    if input.leave || !alive || !holds_controller(host, player) {
+    if input.leave {
         return end(host, player, "Let go of Nitori");
+    }
+    // Her saved data and her driver's hand, every RECHECK ticks: reading them each tick lagged.
+    if check {
+        camera = match may_drive(host, player, id) {
+            Ok(camera) => camera,
+            Err(why) => return end(host, player, why),
+        };
+        let alive = host.player(player).and_then(|p| host.living(p.entity())).and_then(|l| l.alive(host)) == Some(true);
+        if !alive || !holds_controller(host, player) {
+            return end(host, player, "Let go of Nitori");
+        }
+        if let Ok(mut all) = SESSIONS.lock()
+            && let Some(s) = all.get_mut(&player)
+        {
+            s.camera = camera;
+        }
     }
     // Flight runs on her power, a little each tick; out of it, she comes down.
     input.fly = input.fly && (crate::pe::fly(id) || goals::spend_energy(id, goals::NITORI_FLY_FE));
@@ -448,10 +468,7 @@ fn place(host: &mut dyn ServerHost, player: u128, id: u32, level: LevelRef, inpu
     if !open(host, at) {
         return false;
     }
-    if goals::energy(id).unwrap_or(0) < goals::NITORI_BLOCK_FE {
-        bar(host, player, "Nitori is out of power");
-        return false;
-    }
+    // Driven, she builds for free: only her own building (auto mode) takes power for it.
     let Some(with) = stack.to_game(host) else { return false };
     if !allowed(host, player, at, hit.face, &with) {
         return false;
@@ -481,7 +498,6 @@ fn place(host: &mut dyn ServerHost, player: u128, id: u32, level: LevelRef, inpu
             }
         }
     });
-    goals::spend_energy(id, goals::NITORI_BLOCK_FE);
     goals::mark_placed(at);
     goals::mark_swing(id);
     level.play_sound(host, "minecraft:block.stone.place", at.map(|v| f64::from(v) + 0.5), mod_api::SoundSource::Blocks, 1.0, 0.8);

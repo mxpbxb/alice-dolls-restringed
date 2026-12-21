@@ -4490,8 +4490,10 @@ impl Mod {
                 remember(id, doll, &data);
             }
         }
+        // Not while she is driven: her owner's client would look over the placement for nothing.
         if data.enabled
             && data.owner != 0
+            && !goals::driven(id)
             && let (Some(at), Some(level)) = (entity.position(host), entity.level(host))
         {
             let dimension = level.dimension_id().to_owned();

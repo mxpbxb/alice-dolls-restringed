@@ -154,6 +154,39 @@ fn placement(dir: &std::path::Path, line: (String, [i32; 3], Rotation, Mirror)) 
     p
 }
 
+/// Each placement's blocks to build, worked out once (the state names were made for every block
+/// each time she asked, every two seconds, and that stuttered): where, the state, its name.
+type Wanted = std::sync::Arc<Vec<([i32; 3], mod_api::BlockState, String)>>;
+static WANTED: LazyLock<Mutex<Vec<(std::sync::Arc<Placement>, Wanted)>>> = LazyLock::new(Default::default);
+
+fn wanted(host: &dyn ClientHost, placed: &std::sync::Arc<Placement>) -> Wanted {
+    if let Some(w) = WANTED.lock().ok().and_then(|all| all.iter().find(|(p, _)| std::sync::Arc::ptr_eq(p, placed)).map(|(_, w)| w.clone())) {
+        return w;
+    }
+    let mut ids: HashMap<String, Option<mod_api::BlockState>> = HashMap::new();
+    let mut list = Vec::new();
+    placed.for_each_block(
+        |_| true,
+        |w, state| {
+            if state.is_air() || state.is_void() {
+                return;
+            }
+            let full = state.to_string_full();
+            if let Some(want) = *ids.entry(full.clone()).or_insert_with(|| host.block_state_id(&full)) {
+                list.push((w, want, full));
+            }
+        },
+    );
+    let list = std::sync::Arc::new(list);
+    if let Ok(mut all) = WANTED.lock() {
+        if all.len() >= 8 {
+            all.remove(0);
+        }
+        all.push((placed.clone(), list.clone()));
+    }
+    list
+}
+
 /// The blocks of the placement Nitori stands at that aren't built yet, lowest first and nearest
 /// her first: those where nothing but air, water or plants stands, as this client sees the world.
 fn jobs_at(host: &dyn ClientHost, dimension: &str, at: [f64; 3]) -> Vec<([i32; 3], String)> {
@@ -172,24 +205,16 @@ fn jobs_at(host: &dyn ClientHost, dimension: &str, at: [f64; 3]) -> Vec<([i32; 3
     let Some(placed) = parse_world(&text).into_iter().filter_map(|line| placement(&dir, line)).find(|p| around(p)) else {
         return Vec::new();
     };
-    let mut ids: HashMap<String, Option<mod_api::BlockState>> = HashMap::new();
-    let mut jobs: Vec<([i32; 3], String)> = Vec::new();
-    placed.for_each_block(
-        |_| true,
-        |w, state| {
-            if state.is_air() || state.is_void() {
-                return;
-            }
-            let full = state.to_string_full();
-            let want = *ids.entry(full.clone()).or_insert_with(|| host.block_state_id(&full));
-            let (Some(want), Some(have)) = (want, level.block_state(host, w)) else { return };
-            if have == want || !host.block_states().replaceable(have).unwrap_or(false) {
-                return;
-            }
-            jobs.push((w, full));
-        },
-    );
     let d2 = |p: &[i32; 3]| (0..3).map(|i| (f64::from(p[i]) + 0.5 - at[i]).powi(2)).sum::<f64>();
+    let mut jobs: Vec<([i32; 3], String)> = Vec::new();
+    // Only those within her reach: the server drops the rest.
+    for (w, want, full) in wanted(host, &placed).iter().filter(|(w, _, _)| d2(w) <= JOB_RANGE * JOB_RANGE) {
+        let Some(have) = level.block_state(host, *w) else { continue };
+        if have == *want || !host.block_states().replaceable(have).unwrap_or(false) {
+            continue;
+        }
+        jobs.push((*w, full.clone()));
+    }
     jobs.sort_by(|a, b| a.0[1].cmp(&b.0[1]).then(d2(&a.0).total_cmp(&d2(&b.0))));
     jobs.truncate(net::MAX_JOBS);
     jobs
