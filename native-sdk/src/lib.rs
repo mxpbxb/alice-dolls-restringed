@@ -28,6 +28,7 @@ mod worn;
 mod backs;
 mod pe;
 mod panel;
+mod gui_kit;
 mod filter;
 mod players;
 pub mod stacks;
@@ -4925,6 +4926,11 @@ impl Hooks for Mod {
         }
         // Whatever the doll made of it, its body is not tamed, sat down or fed.
         Some(InteractionResult::SuccessServer)
+    }
+
+    /// A doll's menu and void filter, in Touhou Little Maid's look.
+    fn screen_render_background(&self, host: &dyn ClientHost, event: &mut mod_api::ScreenRenderBackgroundEvent<'_>) {
+        panel::draw_maid(host, event.draw, event.screen);
     }
 
     /// Joon's screen (the mod's own); and the outlines of a doll's armour and shield slots, where

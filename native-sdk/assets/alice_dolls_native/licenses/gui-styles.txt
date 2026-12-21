@@ -1,0 +1,3 @@
+GUI styles: other mods' art, cut from their own textures.
+
+- `little_maid`: Touhou Little Maid 1.2.2, by TartaricAcid, Snownee, Succinum and the TLM team, https://github.com/TartaricAcid/TouhouLittleMaid, CC BY-NC-SA.

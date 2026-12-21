@@ -354,3 +354,32 @@ impl Mod {
         crate::player_sound(host, &p.dimension, "minecraft:ui.button.click", p.position, 0.4, 1.2);
     }
 }
+
+/// Client: a doll's menu and her void filter in Touhou Little Maid's look (the GUI Kit's
+/// `little_maid` style), drawn over Horizon's plain panel before the slots' items: the maid
+/// screen's panel, its button frame round each of the menu's buttons, and its slots.
+pub(crate) fn draw_maid(host: &dyn mod_api::ClientHost, draw: &mut dyn mod_api::DrawContext, screen: &mod_api::ScreenView<'_>) {
+    let Some(rows) = screen.menu.and_then(|m| m.strip_prefix("alice_dolls_native:inventory_")).and_then(|r| r.parse::<usize>().ok()) else {
+        return;
+    };
+    let Some(title) = screen.title.and_then(|t| host.text_string(t).ok()) else { return };
+    let buttons = if title.ends_with(TITLE_END) {
+        MENU_BUTTONS
+    } else if title.ends_with(crate::filter::TITLE_END) {
+        doll_menu::BUTTON_SLOTS
+    } else {
+        return;
+    };
+    let [x, y, w, h] = screen.rect;
+    let mut gui = crate::gui_kit::Gui::new(draw, [x, y]).with_style(crate::gui_kit::LITTLE_MAID);
+    gui.panel(w, h);
+    for i in 0..rows * 9 {
+        let (sx, sy) = (8.0 + 18.0 * (i % 9) as f32, 18.0 + 18.0 * (i / 9) as f32);
+        if i < buttons {
+            gui.button(sx, sy, false);
+        } else {
+            gui.slot(crate::gui_kit::Slot::Normal, sx, sy);
+        }
+    }
+    gui.inventory_slots(8.0, 31.0 + 18.0 * rows as f32);
+}
