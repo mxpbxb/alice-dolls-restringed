@@ -68,13 +68,11 @@ your back, some dolls help you:
 
 | Doll | On your head | On your back |
 |---|---|---|
-| Horai, Diamond Horai, Netherite Horai | Haste I, II, III | the same, and Night Vision below Y 50 |
+| Horai, Diamond Horai, Netherite Horai | Haste I, II, III | the same |
 | Shanghai | Strength I | the same |
 | Goliath, Netherite Goliath | Strength I | the same, and Resistance I |
 | Germany | Lumberjack: Haste III, on wood only | the same, and Luck I |
-| Marisa | Danmaku Power: your danmaku, magic and character skills do 3 more damage, as Strength does for melee | the same, and Speed I |
-| Reimu | Danmaku Power | the same, and Absorption I (once it is used up, again) |
-| Patchouli | Danmaku Power, and slowness | Danmaku Power and Night Vision, no slowness |
+| Marisa, Reimu, Patchouli | Danmaku Power: your danmaku, magic and character skills do 3 more damage, as Strength does for melee (Patchouli also slows you) | the same, and no slowness |
 | Eirin | Regeneration II | Regeneration IV |
 | Aya | Speed II, and two levels more for each other Aya | Speed I |
 | Ooedo | | explosions do you half the harm |

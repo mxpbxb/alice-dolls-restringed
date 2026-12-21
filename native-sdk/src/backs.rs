@@ -1,8 +1,7 @@
 //! What dolls do on their owner's back beyond the effects they give on the head (`worn.rs`):
 //!
-//! - Horai (every kind) and Patchouli: Night Vision (Horai's only underground, below Y 50).
-//! - Germany: Luck. Marisa: Speed. Reimu: Absorption, now and then. Aya: Speed I (Speed II rides
-//!   the head). Wakasagi: Dolphin's Grace. Goliath and Netherite Goliath: Resistance.
+//! - Germany: Luck. Aya: Speed I (Speed II rides the head). Wakasagi: Dolphin's Grace. Goliath and
+//!   Netherite Goliath: Resistance.
 //! - Ooedo: half the harm from explosions. London: ender pearls never hurt, and eyes of ender
 //!   never break.
 //! - Yuuka: crops round her owner grow faster. Joon: villagers trade a little cheaper, less than
@@ -29,28 +28,16 @@ fn effect(host: &mut dyn ServerHost, player: u128, effect: &str, amplifier: i32,
     living.add_effect(host, &mod_api::ActiveEffect::new(key, ticks, amplifier, true, false, false));
 }
 
-fn has_effect(host: &dyn ServerHost, player: u128, effect: &str) -> bool {
-    host.player(player)
-        .and_then(|p| host.living(p.entity()))
-        .zip(host.effect_key(effect))
-        .is_some_and(|(living, key)| living.effect(host, key).is_some())
-}
-
 fn any(dolls: &[&'static Doll], names: &[&str]) -> bool {
     dolls.iter().any(|d| names.contains(&d.name))
 }
 
 /// Once a second, for each player with dolls on their back.
 pub(crate) fn give(host: &mut dyn ServerHost, p: &PlayerView, dolls: &[&'static Doll], second: u32) {
-    let horai = any(dolls, &[goals::HORAI, goals::DIAMOND_HORAI, goals::NETHERITE_HORAI]);
-    // Night Vision flickers in its last ten seconds: kept well above that.
-    if any(dolls, &[goals::PATCHOULI]) || (horai && p.position[1] < 50.0) {
-        effect(host, p.uuid, "minecraft:night_vision", 0, 300);
-    }
     if any(dolls, &[goals::GERMANY]) {
         effect(host, p.uuid, "minecraft:luck", 0, 60);
     }
-    if any(dolls, &[goals::MARISA, goals::AYA]) {
+    if any(dolls, &[goals::AYA]) {
         effect(host, p.uuid, "minecraft:speed", 0, 60);
     }
     if any(dolls, &[goals::WAKASAGI]) {
@@ -58,10 +45,6 @@ pub(crate) fn give(host: &mut dyn ServerHost, p: &PlayerView, dolls: &[&'static 
     }
     if any(dolls, &[goals::GOLIATH, goals::NETHERITE_GOLIATH]) {
         effect(host, p.uuid, "minecraft:resistance", 0, 60);
-    }
-    // Absorption fills its hearts when given: a minute's, given again only once it is over.
-    if any(dolls, &[goals::REIMU]) && !has_effect(host, p.uuid, "minecraft:absorption") {
-        effect(host, p.uuid, "minecraft:absorption", 0, 1200);
     }
     if any(dolls, &[goals::YUUKA]) {
         grow_crops(host, p, second);
