@@ -325,14 +325,14 @@ pub fn idle(id: u32) -> bool {
     IDLE.lock().is_ok_and(|i| i.contains(&id))
 }
 
-/// An attack at `level`: each level adds 3, then a tenth more of all of it.
+/// An attack at `level`: each level adds 3, then 7% more of all of it.
 pub fn levelled_attack(base: f32, level: u32) -> f32 {
-    (0..level).fold(base, |d, _| (d + 3.0) * 1.1)
+    (0..level).fold(base, |d, _| (d + 3.0) * 1.07)
 }
 
-/// Health at `level`: each level adds 5, then a tenth more of all of it.
+/// Health at `level`: each level adds 5, then 5% more of all of it.
 pub fn levelled_health(base: f32, level: u32) -> f32 {
-    (0..level).fold(base, |h, _| (h + 5.0) * 1.1)
+    (0..level).fold(base, |h, _| (h + 5.0) * 1.05)
 }
 
 /// How much better a doll at `level` does its work: a tenth more a level, compounded.

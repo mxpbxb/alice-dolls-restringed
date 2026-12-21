@@ -127,7 +127,7 @@ Seal, Agni Shine, Mesh of Light and Darkness, Flower Wind Moon and Tail Fin Slap
 times. Dolls never drown. Russia and Moscow move twice as fast as other dolls. They go for dropped items within 20 blocks of the doll they follow, and once a second pull what your other dolls within 10 blocks carry into their own inventory: all but what a doll keeps when it empties itself into a chest. They earn 3 love for each stack they pick up, and 3
 for each quarter hour they follow the doll they are bound to.
 Each level takes three quarters more than the last, and gives 3 more attack and 5 more health, each
-then 10% more, and makes the working dolls faster and stronger: mining, blasting, farming and fishing.
+then 7% more for attack and 5% more for health, and makes the working dolls faster and stronger: mining, blasting, farming and fishing.
 Every three levels, a doll with a next form evolves. A doll's name tag shows its level, how far it
 is to the next, and its health.
 

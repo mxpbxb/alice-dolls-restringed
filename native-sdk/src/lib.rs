@@ -7018,9 +7018,9 @@ mod tests {
     #[test]
     fn each_level_adds_flat_then_a_tenth() {
         assert_eq!(goals::levelled_attack(5.0, 0), 5.0);
-        assert!((goals::levelled_attack(5.0, 1) - 8.8).abs() < 1e-4);
-        assert!((goals::levelled_attack(5.0, 2) - 12.98).abs() < 1e-4);
-        assert!((goals::levelled_health(30.0, 1) - 38.5).abs() < 1e-4);
+        assert!((goals::levelled_attack(5.0, 1) - 8.56).abs() < 1e-4);
+        assert!((goals::levelled_attack(5.0, 2) - 12.3692).abs() < 1e-4);
+        assert!((goals::levelled_health(30.0, 1) - 36.75).abs() < 1e-4);
         assert!((goals::level_boost(2) - 1.21).abs() < 1e-9);
     }
 
