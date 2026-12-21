@@ -27,6 +27,7 @@ mod remote;
 mod worn;
 mod backs;
 mod pe;
+mod panel;
 mod players;
 pub mod stacks;
 pub mod goals;
@@ -326,6 +327,8 @@ struct DollData {
     bound: u128,
     /// A Diamond or Netherite Horai keeps the stone and earth it digs, rather than voiding it.
     keep_rock: bool,
+    /// It doesn't empty what it carries into the chest by its anchor.
+    no_deposit: bool,
     /// Its baubles: the 4x4 grid, `goals::BAUBLE_SLOTS` of them.
     baubles: Vec<Option<ItemStack>>,
     /// Its extension parts: the row of chip slots, `remote::SLOTS` of them.
@@ -365,6 +368,7 @@ impl Default for DollData {
             items: vec![None; INVENTORY],
             bound: 0,
             keep_rock: false,
+            no_deposit: false,
             baubles: vec![None; goals::BAUBLE_SLOTS],
             extensions: vec![None; remote::SLOTS],
             xp: 0,
@@ -400,6 +404,7 @@ fn encode(data: &DollData) -> Result<Compound, AttachmentError> {
         ("bound_high".into(), Tag::Long((data.bound >> 64) as i64)),
         ("bound_low".into(), Tag::Long(data.bound as u64 as i64)),
         ("keep_rock".into(), Tag::Byte(i8::from(data.keep_rock))),
+        ("no_deposit".into(), Tag::Byte(i8::from(data.no_deposit))),
         ("Baubles".into(), stacks::encode_items(&data.baubles)),
     ]
     .into();
@@ -476,6 +481,7 @@ fn decode(tag: &Compound) -> Result<DollData, AttachmentError> {
             _ => 0,
         },
         keep_rock: byte("keep_rock").is_some_and(|n| n != 0),
+        no_deposit: byte("no_deposit").is_some_and(|n| n != 0),
         baubles: stacks::decode_items(tag.get(&"Baubles".into()), 16),
         extensions: stacks::decode_items(tag.get(&"Extensions".into()), remote::SLOTS),
         anchor: match tag.get(&"anchor".into()) {
@@ -2914,7 +2920,7 @@ impl Mod {
         let Some(anchor) = anchor else { return };
         let mut items = goals::inventory(id).unwrap_or_else(|| data.items.clone());
         let n = items.len();
-        if !(patrol && d2(anchor) <= DEPOSIT_RANGE_SQR) {
+        if !(patrol && d2(anchor) <= DEPOSIT_RANGE_SQR) || data.no_deposit {
             return;
         }
         if goals::chest_open() == Some(id) {
@@ -3181,11 +3187,6 @@ impl Mod {
         if name == goals::YUKARI && held.is_none() && !sneaking {
             return Flow::Continue;
         }
-        // Alice, right-clicked empty-handed: her panel of her owner's other dolls.
-        if name == goals::ALICE && held.is_none() && !sneaking {
-            PENDING_ALICE.lock().ok().map(|mut p| p.push(player.uuid));
-            return Flow::Cancel;
-        }
         if held == Some("minecraft:lead") && self.bind(host, id, &mut data, &player) {
             tell_state(id, &data);
             let _ = DOLL.set(host, holder, data);
@@ -3287,25 +3288,12 @@ impl Mod {
         if held.is_none() && sneaking {
             // Sneak and right-click with an empty hand: the doll comes back as its item, with what
             // it carries.
-            if let Some(doll) = doll_of(host, id) {
-                if data.xp > 0 {
-                    host.give_experience(player.uuid, data.xp);
-                }
-                forget(id);
-                remove_entity(host, &player.dimension, id);
-                let items = goals::inventory(id).unwrap_or(data.items);
-                let k = Known {
-                    doll,
-                    owner: player.uuid,
-                    items,
-                    baubles: data.baubles.clone(),
-                    extensions: data.extensions.clone(),
-                    favour: data.favour,
-                    form_level: data.form_level,
-                    trades: data.trades.clone(),
-                };
-                give_or_drop(host, &player, belongings(&k));
-            }
+            self.pick_up(host, id, &data, &player);
+            return Flow::Cancel;
+        }
+        // Right-click with an empty hand: her menu.
+        if held.is_none() {
+            panel::ask(player.uuid, id);
             return Flow::Cancel;
         }
         match held {
@@ -3415,6 +3403,28 @@ impl Mod {
         tell_state(id, &data);
         let _ = DOLL.set(host, holder, data);
         Flow::Cancel
+    }
+
+    /// Doll `id` comes back to `player` as its item, with what it carries.
+    pub(crate) fn pick_up(&self, host: &mut dyn ServerHost, id: u32, data: &DollData, player: &PlayerView) {
+        let Some(doll) = doll_of(host, id) else { return };
+        if data.xp > 0 {
+            host.give_experience(player.uuid, data.xp);
+        }
+        forget(id);
+        remove_entity(host, &player.dimension, id);
+        let items = goals::inventory(id).unwrap_or_else(|| data.items.clone());
+        let k = Known {
+            doll,
+            owner: player.uuid,
+            items,
+            baubles: data.baubles.clone(),
+            extensions: data.extensions.clone(),
+            favour: data.favour,
+            form_level: data.form_level,
+            trades: data.trades.clone(),
+        };
+        give_or_drop(host, player, belongings(&k));
     }
 
     /// A doll puts on the armour piece `stack` from its owner's hand, in its own slot of the last
@@ -5173,6 +5183,10 @@ impl Hooks for Mod {
             self.alice_clicked(host, event.uuid, event.slot);
             return;
         }
+        if let Some(doll) = panel::open_in(event.uuid, event.window) {
+            self.panel_clicked(host, event.uuid, doll, event.slot);
+            return;
+        }
         if let Some((window, ids)) = BELL_OPEN.lock().ok().and_then(|b| b.get(&event.uuid).cloned())
             && window == event.window
         {
@@ -5461,6 +5475,9 @@ impl Hooks for Mod {
         }
         for player in bells {
             self.open_bell(host, player);
+        }
+        for (player, doll) in panel::take_pending() {
+            self.at_doll(host, doll, ORDER_WAIT, Box::new(move |m: &Mod, host: &mut dyn ServerHost| m.open_panel(host, player, doll)));
         }
         let alices: Vec<u128> = PENDING_ALICE.lock().map(|mut p| std::mem::take(&mut *p)).unwrap_or_default();
         for player in alices {
@@ -6756,6 +6773,7 @@ mod tests {
             items,
             bound: 99 << 70 | 5,
             keep_rock: true,
+            no_deposit: true,
             baubles: { let mut b = vec![None; goals::BAUBLE_SLOTS]; b[0] = Some(ItemStack::new("alice_dolls:mute_bauble", 1)); b },
             extensions: { let mut e = vec![None; remote::SLOTS]; e[8] = Some(ItemStack::new(remote::RECEIVER, 1)); e },
             anchor: Some([10, -40, 7]),
