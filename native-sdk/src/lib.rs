@@ -28,6 +28,7 @@ mod worn;
 mod backs;
 mod pe;
 mod panel;
+mod posts;
 mod gui_kit;
 mod filter;
 mod players;
@@ -2336,17 +2337,23 @@ static OUTLINES_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::Atomi
 
 // ---- Alice's panel: her owner's other dolls, from anywhere ----
 
-/// Players who right-clicked their Alice empty-handed, for her panel to open on the next server tick.
-static PENDING_ALICE: Mutex<Vec<u128>> = Mutex::new(Vec::new());
+/// Players who asked for their Alice's panel, and that Alice, for it to open on the next server tick.
+static PENDING_ALICE: Mutex<Vec<(u128, u32)>> = Mutex::new(Vec::new());
 
-/// A player's Alice panel: its window, the dolls it lists in order, the ones ticked, and whether
-/// the next doll clicked is the one the ticked dolls' items go to.
+/// A player's Alice panel: its window, the Alice it is hers, the dolls it lists in order, the ones
+/// ticked, and whether the next doll clicked is the one the ticked dolls' items go to. In its
+/// stored view it lists instead the dolls Alice carries (`posts`): their slots in her inventory,
+/// and the ones ticked.
 #[derive(Clone, Default)]
 struct AlicePanel {
     window: i32,
+    alice: u32,
     ids: Vec<u32>,
     ticked: std::collections::HashSet<u32>,
     sending: bool,
+    stored_view: bool,
+    stored: Vec<usize>,
+    picked: std::collections::HashSet<usize>,
 }
 
 static ALICE_OPEN: LazyLock<Mutex<HashMap<u128, AlicePanel>>> = LazyLock::new(Default::default);
@@ -2371,6 +2378,19 @@ const A_POCKET: usize = 9 + 6;
 const A_REFRESH: usize = 9 + 7;
 /// While sending: the one button, Cancel.
 const A_CANCEL: usize = 9 + 4;
+/// The ticked dolls go into Alice, each remembering her post.
+const A_STORE: usize = 9;
+/// To the stored view.
+const A_STORED: usize = 9 + 8;
+// The stored view's buttons: deploying the ticked dolls Alice carries, setting their posts, and
+// back to the dolls out.
+const S_ALL: usize = 0;
+const S_TO_POST: usize = 1;
+const S_HERE: usize = 2;
+const S_HERE_PATROL: usize = 3;
+const S_POST_HERE: usize = 4;
+const S_NONE: usize = 8;
+const S_BACK: usize = 9 + 4;
 
 /// What a doll is doing, in a word or two, as Alice's panel shows it.
 fn doing(mode: u8) -> &'static str {
@@ -2398,6 +2418,9 @@ fn panel_item(item: &str, text: &str, glint: bool) -> Option<ItemStack> {
 /// The panel's items: each doll, with what it is doing, its love level and how far off it is
 /// (shining if ticked), then the two rows of buttons.
 fn alice_items(host: &mut dyn ServerHost, player: u128, panel: &AlicePanel) -> Vec<Option<ItemStack>> {
+    if panel.stored_view {
+        return posts::stored_items(host, panel.alice, &panel.stored, &panel.picked);
+    }
     let me = host.server_players().into_iter().find(|p| p.uuid == player);
     let rows = panel.ids.len().div_ceil(9).max(1);
     let mut items: Vec<Option<ItemStack>> = vec![None; rows * 9];
@@ -2447,35 +2470,56 @@ fn alice_items(host: &mut dyn ServerHost, player: u128, panel: &AlicePanel) -> V
         buttons[A_SEND] = panel_item("minecraft:hopper", "Send the ticked dolls' items to another doll", false);
         buttons[A_POCKET] = panel_item("minecraft:bundle", "Put the ticked dolls in your inventory (any that don't fit come to you)", false);
         buttons[A_REFRESH] = panel_item("minecraft:clock", "Refresh", false);
+        buttons[A_STORE] = panel_item("minecraft:barrel", "Store the ticked dolls in Alice (each remembers her post)", false);
+        let carried = posts::stored_slots(host, panel.alice).len();
+        buttons[A_STORED] = panel_item("minecraft:chest_minecart", &format!("Dolls stored in Alice: {carried} (click to deploy them)"), false);
     }
     items.extend(buttons);
     items
 }
 
+/// `player`'s dolls out that Alice's panel lists: all but Alices.
+fn alice_list(player: u128) -> Vec<u32> {
+    owned_dolls(player)
+        .into_iter()
+        .filter(|&id| known(id).is_some_and(|k| k.doll.name != goals::ALICE))
+        .take(ALICE_MAX)
+        .collect()
+}
+
+/// Opens `panel` for `player`, in place of what they had open: a view's rows change with it.
+fn show_alice(host: &mut dyn ServerHost, player: u128, mut panel: AlicePanel) {
+    let items = alice_items(host, player, &panel);
+    let rows = (items.len() / 9).clamp(1, 6) as u8;
+    let title = if panel.stored_view { "Alice: the dolls she carries" } else { "Alice: your dolls" };
+    let Some(window) = host.open_doll_view(player, rows, Text::literal(title), items) else { return };
+    panel.window = window;
+    ALICE_OPEN.lock().ok().map(|mut a| a.insert(player, panel));
+}
+
 impl Mod {
     /// Alice's panel, for `player`: their other dolls, wherever they are.
-    fn open_alice(&self, host: &mut dyn ServerHost, player: u128) {
-        let ids: Vec<u32> = owned_dolls(player)
-            .into_iter()
-            .filter(|&id| known(id).is_some_and(|k| k.doll.name != goals::ALICE))
-            .take(ALICE_MAX)
-            .collect();
-        if ids.is_empty() {
-            host.action_bar(player, Text::literal("Alice Doll : you have no other dolls out"));
+    fn open_alice(&self, host: &mut dyn ServerHost, player: u128, alice: u32) {
+        let ids = alice_list(player);
+        let stored = posts::stored_slots(host, alice);
+        if ids.is_empty() && stored.is_empty() {
+            host.action_bar(player, Text::literal("Alice Doll : you have no other dolls out, and she carries none"));
             return;
         }
-        let mut panel = AlicePanel { ids, ..AlicePanel::default() };
-        let items = alice_items(host, player, &panel);
-        let rows = (items.len() / 9).clamp(1, 6) as u8;
-        let Some(window) = host.open_doll_view(player, rows, Text::literal("Alice: your dolls"), items) else { return };
-        panel.window = window;
-        ALICE_OPEN.lock().ok().map(|mut a| a.insert(player, panel));
+        // With none out, she opens on the dolls she carries.
+        let panel = AlicePanel { alice, ids, stored_view: false, ..AlicePanel::default() };
+        let panel = if panel.ids.is_empty() { AlicePanel { stored_view: true, stored, ..panel } } else { panel };
+        show_alice(host, player, panel);
     }
 
     /// A click in Alice's panel: a doll ticked (or, while sending, chosen), or a button.
     fn alice_clicked(&self, host: &mut dyn ServerHost, player: u128, slot: i32) {
         let Some(mut panel) = ALICE_OPEN.lock().ok().and_then(|a| a.get(&player).cloned()) else { return };
         let Ok(slot) = usize::try_from(slot) else { return };
+        if panel.stored_view {
+            self.stored_clicked(host, player, panel, slot);
+            return;
+        }
         let first_button = panel.ids.len().div_ceil(9).max(1) * 9;
         let ticked: Vec<u32> = panel.ids.iter().copied().filter(|id| panel.ticked.contains(id)).collect();
         let tell = |host: &mut dyn ServerHost, text: &str| host.action_bar(player, Text::literal(text));
@@ -2497,7 +2541,8 @@ impl Mod {
                 }
                 panel.sending = false;
             } else {
-                let needs_ticked = matches!(button, A_STANDBY | A_PATROL | A_FOLLOW | A_RIDE | A_AI_ON | A_AI_OFF | A_BELL | A_OPEN | A_SEND | A_POCKET);
+                let needs_ticked =
+                    matches!(button, A_STANDBY | A_PATROL | A_FOLLOW | A_RIDE | A_AI_ON | A_AI_OFF | A_BELL | A_OPEN | A_SEND | A_POCKET | A_STORE);
                 if needs_ticked && ticked.is_empty() {
                     tell(host, "Tick some dolls first");
                     return;
@@ -2533,7 +2578,23 @@ impl Mod {
                         return;
                     }
                     A_SEND => panel.sending = true,
-                    A_REFRESH => {}
+                    A_REFRESH => {
+                        // Dolls stored or placed since change the list, and so its rows.
+                        let ids = alice_list(player);
+                        let ticked = panel.ticked.iter().copied().filter(|id| ids.contains(id)).collect();
+                        show_alice(host, player, AlicePanel { ids, ticked, ..panel });
+                        return;
+                    }
+                    A_STORE => {
+                        let text = self.store_in_alice(host, player, panel.alice, &ticked);
+                        tell(host, &text);
+                        panel.ticked.clear();
+                    }
+                    A_STORED => {
+                        let stored = posts::stored_slots(host, panel.alice);
+                        show_alice(host, player, AlicePanel { stored_view: true, stored, picked: Default::default(), ..panel });
+                        return;
+                    }
                     _ => return,
                 }
             }
@@ -2609,7 +2670,11 @@ impl Mod {
                 continue;
             }
             asked += 1;
-            waiting += usize::from(host.entity(id).is_none());
+            if host.entity(id).is_none() {
+                waiting += 1;
+                // Left in a chunk that isn't loaded, it is loaded for her.
+                posts::hold_for(host, id);
+            }
             let (uuid, to, at) = (player.uuid, player.dimension.clone(), player.position);
             self.at_doll(
                 host,
@@ -2625,6 +2690,7 @@ impl Mod {
                     let Some(dimension) = host.entity(id).and_then(|e| e.level(host)).map(|l| l.dimension_id().to_owned()) else {
                         return;
                     };
+                    posts::let_go(host, id);
                     if data.owner != uuid {
                         return;
                     }
@@ -2638,7 +2704,8 @@ impl Mod {
                         form_level: data.form_level,
                         trades: data.trades.clone(),
                     };
-                    let Some(stack) = belongings(&k).into_iter().next() else { return };
+                    let post = posts::post_of(host, id, &data);
+                    let Some(stack) = posts::belongings_at(&k, post.as_ref()).into_iter().next() else { return };
                     if host.give_doll_stack(uuid, stack).is_some() {
                         // No room: it comes to its owner instead, as the bell calls it.
                         if dimension == to && teleport_mob(host, &to, id, at) {
@@ -2977,7 +3044,8 @@ impl Mod {
             let Some(stack) = slot.take() else { continue };
             let first_food = !kept_food && goals::food_heal(&stack.item).is_some();
             kept_food |= first_food;
-            if kept_slot(n, i, &stack.item) || first_food {
+            // The dolls it carries (Alice's stored ones) stay with it, as when items are sent.
+            if kept_slot(n, i, &stack.item) || first_food || goals::is_doll_item(&stack.item) {
                 *slot = Some(stack);
                 continue;
             }
@@ -3428,6 +3496,7 @@ impl Mod {
     /// Doll `id` comes back to `player` as its item, with what it carries.
     pub(crate) fn pick_up(&self, host: &mut dyn ServerHost, id: u32, data: &DollData, player: &PlayerView) {
         let Some(doll) = doll_of(host, id) else { return };
+        let post = posts::post_of(host, id, data);
         if data.xp > 0 {
             host.give_experience(player.uuid, data.xp);
         }
@@ -3444,7 +3513,7 @@ impl Mod {
             form_level: data.form_level,
             trades: data.trades.clone(),
         };
-        give_or_drop(host, player, belongings(&k));
+        give_or_drop(host, player, posts::belongings_at(&k, post.as_ref()));
     }
 
     /// A doll puts on the armour piece `stack` from its owner's hand, in its own slot of the last
@@ -4255,6 +4324,50 @@ fn collect(host: &mut dyn ServerHost, id: u32, moscow: bool, around: Option<[f64
     u32::try_from(taken.len()).unwrap_or(u32::MAX)
 }
 
+/// Summons the doll of item `taken` for `owner` at `at` in `dimension`, with everything the item
+/// carries, and `setup` given its data before it is stored: the doll's id, or None when it is no
+/// doll's item or there is no room there.
+fn spawn_doll(
+    host: &mut dyn ServerHost,
+    owner: u128,
+    dimension: &str,
+    at: [f64; 3],
+    taken: &ItemStack,
+    setup: impl FnOnce(&mut DollData),
+) -> Option<u32> {
+    let doll = doll_for_item(&taken.item)?;
+    let (favour, form_level) = favour_in(taken);
+    let items = items_in(taken, slots_at(doll, favour, form_level));
+    let id = host.summon(dimension, KIND, at, doll_nbt(doll))?;
+    let mut data = DollData {
+        owner,
+        items,
+        baubles: baubles_in(taken),
+        extensions: extensions_in(taken),
+        anchor: nearest_anchor(dimension, owner, at),
+        favour,
+        form_level,
+        // Alice, Yukari and Joon follow from the moment they are placed.
+        mode: match doll.name {
+            goals::ALICE | goals::YUKARI | goals::JOON => goals::FOLLOW,
+            _ => goals::STANDBY,
+        },
+        trades: joon::trades_from_item(taken.container()),
+        tag: new_tag(),
+        ..DollData::default()
+    };
+    setup(&mut data);
+    goals::set_level(id, favour_level(favour).0);
+    if data.standby_at.is_some() {
+        goals::set_standby_at(id, data.standby_at);
+    }
+    remember(id, doll, &data);
+    tell_state(id, &data);
+    goals::put_inventory(id, data.items.clone());
+    let _ = DOLL.set(host, Holder::Entity(id), data);
+    Some(id)
+}
+
 impl Mod {
     /// Places a doll from its item.
     fn place_doll(&self, host: &mut dyn ServerHost, event: &mut UseOnEvent<'_>) -> Flow {
@@ -4293,11 +4406,9 @@ impl Mod {
             return Flow::Cancel;
         }
         let taken = stack;
-        let (favour, form_level) = favour_in(&taken);
-        let items = items_in(&taken, slots_at(doll, favour, form_level));
-        let summoned = host.summon(&player.dimension, KIND, at, doll_nbt(doll));
+        let summoned = spawn_doll(host, player.uuid, &player.dimension, at, &taken, |_| {});
         debug(host, &format!("  {item}: summon in {} at {at:?} -> {summoned:?}", player.dimension));
-        let Some(id) = summoned else {
+        let Some(_) = summoned else {
             if survival {
                 // Back where it came from, which it has just left room in.
                 let mut back = taken.clone();
@@ -4308,29 +4419,6 @@ impl Mod {
             host.action_bar(player.uuid, Text::literal(text));
             return Flow::Cancel;
         };
-        let anchor = nearest_anchor(&player.dimension, player.uuid, at);
-        let data = DollData {
-            owner: player.uuid,
-            items,
-            baubles: baubles_in(&taken),
-            extensions: extensions_in(&taken),
-            anchor,
-            favour,
-            form_level,
-            // Alice, Yukari and Joon follow from the moment they are placed.
-            mode: match doll.name {
-                goals::ALICE | goals::YUKARI | goals::JOON => goals::FOLLOW,
-                _ => goals::STANDBY,
-            },
-            trades: joon::trades_from_item(taken.container()),
-            tag: new_tag(),
-            ..DollData::default()
-        };
-        goals::set_level(id, favour_level(favour).0);
-        remember(id, doll, &data);
-        tell_state(id, &data);
-        goals::put_inventory(id, data.items.clone());
-        let _ = DOLL.set(host, Holder::Entity(id), data);
         if !survival && let Ok(mut placed) = CREATIVE_PLACED.lock() {
             let mut one = taken.clone();
             one.count = 1;
@@ -5533,10 +5621,11 @@ impl Hooks for Mod {
         for (player, doll) in panel::take_pending() {
             self.at_doll(host, doll, ORDER_WAIT, Box::new(move |m: &Mod, host: &mut dyn ServerHost| m.open_panel(host, player, doll)));
         }
-        let alices: Vec<u128> = PENDING_ALICE.lock().map(|mut p| std::mem::take(&mut *p)).unwrap_or_default();
-        for player in alices {
-            self.open_alice(host, player);
+        let alices: Vec<(u128, u32)> = PENDING_ALICE.lock().map(|mut p| std::mem::take(&mut *p)).unwrap_or_default();
+        for (player, alice) in alices {
+            self.open_alice(host, player, alice);
         }
+        self.posts_tick(host);
         let joons: Vec<(u128, u32, joon_play::View)> = joon_play::PENDING_JOON.lock().map(|mut p| std::mem::take(&mut *p)).unwrap_or_default();
         for (player, doll, view) in joons {
             self.at_doll(host, doll, ORDER_WAIT, Box::new(move |m: &Mod, host: &mut dyn ServerHost| m.open_joon(host, player, doll, view)));

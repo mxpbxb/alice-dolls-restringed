@@ -289,7 +289,7 @@ impl Mod {
             }
             OWN if name == goals::ALICE => {
                 close(host);
-                crate::PENDING_ALICE.lock().ok().map(|mut q| q.push(player));
+                crate::PENDING_ALICE.lock().ok().map(|mut q| q.push((player, id)));
                 return;
             }
             OWN if name == goals::YUKARI => {
