@@ -106,9 +106,9 @@ fn is_part(part: u8) -> bool {
     usize::from(part) < joon::PARTS
 }
 
-/// The trades a visitor is offered: those that are set.
-fn offered(data: &DollData) -> Vec<Trade> {
-    data.trades.iter().filter(|t| t.is_set()).cloned().collect()
+/// The trades `viewer` is offered: those that are set and not hidden from them.
+fn offered(data: &DollData, viewer: u128) -> Vec<Trade> {
+    data.trades.iter().filter(|t| joon::sees(t, viewer, data.owner)).cloned().collect()
 }
 
 /// Whether `player` may have Joon `doll`'s screen `view` open: her owner's while she is home, the
@@ -163,6 +163,8 @@ impl Mod {
             stock: joon::stock_for(&stock, t).unwrap_or(u32::MAX),
             affordable: joon::can_pay(&have, t),
             notes: t.parts().map(|s| s.as_ref().map(joon::book_note).unwrap_or_default()),
+            hidden: false,
+            shared: Vec::new(),
         };
         match panel.view {
             View::Trade => {
@@ -176,13 +178,13 @@ impl Mod {
                     .ok()
                     .and_then(|v| v.get(&panel.doll).map(|v| joon::VISIT_TICKS.saturating_sub(v.ticks).div_ceil(20)))
                     .unwrap_or(0);
-                JoonView { visitor: true, owner, secs, trades: offered(data).iter().map(show).collect(), ..JoonView::default() }
+                JoonView { visitor: true, owner, secs, trades: offered(data, player).iter().map(show).collect(), ..JoonView::default() }
             }
             View::Edit => JoonView {
                 visitor: false,
                 owner: String::new(),
                 secs: 0,
-                trades: data.trades.iter().map(show).collect(),
+                trades: data.trades.iter().map(|t| ShownTrade { hidden: t.hidden, shared: t.shared.clone(), ..show(t) }).collect(),
                 items: have.iter().map(shown).collect(),
                 players: self
                     .visitees(host, data.owner, panel.doll, data.tag)
@@ -305,6 +307,22 @@ impl Mod {
                 data.trades.remove(usize::from(trade));
                 changed = true;
             }
+            JoonAct::Move { trade, up } if owner => {
+                if !joon::move_trade(&mut data.trades, usize::from(trade), up) {
+                    return;
+                }
+                changed = true;
+            }
+            JoonAct::Hide { trade } if owner => {
+                let Some(t) = data.trades.get_mut(usize::from(trade)).filter(|t| t.is_set()) else { return };
+                t.hidden = !t.hidden;
+                changed = true;
+            }
+            JoonAct::Share { trade, player: who } if owner => {
+                let Some(t) = data.trades.get_mut(usize::from(trade)).filter(|t| t.is_set()) else { return };
+                joon::toggle_shared(t, who);
+                changed = true;
+            }
             JoonAct::Stock if owner => {
                 OPEN.lock().ok().map(|mut o| o.remove(&player));
                 crate::PENDING.lock().ok().map(|mut p| p.push((player, doll)));
@@ -328,7 +346,7 @@ impl Mod {
                 return;
             }
             JoonAct::Trade { trade, many } if !owner => {
-                let Some(t) = offered(&data).get(usize::from(trade)).cloned() else { return };
+                let Some(t) = offered(&data, player).get(usize::from(trade)).cloned() else { return };
                 self.joon_trade(host, player, doll, &mut data, &t, many);
             }
             JoonAct::Home if !owner => {

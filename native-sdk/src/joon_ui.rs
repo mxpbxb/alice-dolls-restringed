@@ -1,6 +1,7 @@
 //! Joon's screen on the client: the mod's own screen (as Yukari Gaps' and Block Variety's), drawn
-//! in the old GUI's grey. Her owner gets two tabs, Trades (her trades, set from their own items)
-//! and Send (who to send her to); the player she visits gets her trade offer. What it shows comes
+//! in the old GUI's grey. Her owner gets three tabs, Trades (her trades, set from their own items,
+//! put in order, hidden for a while), Send (who to send her to) and Share (who still sees a hidden
+//! trade, as a locked gap is shared); the player she visits gets her trade offer. What it shows comes
 //! from the server (`net::JoonView`); what is done on it goes back as `net::JoonAct`, sent on the
 //! next client tick.
 
@@ -21,7 +22,10 @@ enum Tab {
     #[default]
     Trades,
     Send,
+    Share,
 }
+
+const TABS: [(Tab, &str); 3] = [(Tab::Trades, "Trades"), (Tab::Send, "Send"), (Tab::Share, "Share")];
 
 #[derive(Debug, Default)]
 struct Ui {
@@ -40,6 +44,7 @@ struct Ui {
     /// First rows shown of each list.
     trades_top: usize,
     players_top: usize,
+    share_top: usize,
     offer_top: usize,
     /// The bottom of the Trades tab shows every item in the game (searched by `query`) rather
     /// than the owner's own.
@@ -181,8 +186,14 @@ enum Hit {
     Minus,
     Plus,
     Clear,
+    Up,
+    Down,
+    Hide,
     Delete,
     Stock,
+    /// On the Share tab: a player, by their place in the list.
+    ShareWith(usize),
+    SharesList,
     Item(u8),
     Player(usize),
     Offer(usize),
@@ -213,7 +224,7 @@ fn inside(r: Rect, p: [f32; 2]) -> bool {
 }
 
 fn tab_rect(o: [f32; 2], t: Tab) -> Rect {
-    let i = if t == Tab::Trades { 0.0 } else { 1.0 };
+    let i = TABS.iter().position(|(k, _)| *k == t).unwrap_or(0) as f32;
     at(o, 4.0 + 66.0 * i, -19.0, 64.0, 21.0)
 }
 
@@ -293,8 +304,9 @@ fn hits(v: &JoonView, ui: &Ui, o: [f32; 2]) -> Vec<(Rect, Hit)> {
         out.push((at(o, 8.0, 196.0, 232.0, 20.0), Hit::Home));
         return out;
     }
-    out.push((tab_rect(o, Tab::Trades), Hit::Tab(Tab::Trades)));
-    out.push((tab_rect(o, Tab::Send), Hit::Tab(Tab::Send)));
+    for (t, _) in TABS {
+        out.push((tab_rect(o, t), Hit::Tab(t)));
+    }
     match ui.tab {
         Tab::Trades => {
             for r in 0..TRADE_ROWS {
@@ -310,7 +322,10 @@ fn hits(v: &JoonView, ui: &Ui, o: [f32; 2]) -> Vec<(Rect, Hit)> {
             out.push((at(o, 140.0, COUNT_Y, 16.0, 16.0), Hit::Minus));
             out.push((at(o, 192.0, COUNT_Y, 16.0, 16.0), Hit::Plus));
             out.push((at(o, 212.0, COUNT_Y, 36.0, 16.0), Hit::Clear));
-            out.push((at(o, 140.0, DELETE_Y, 108.0, 16.0), Hit::Delete));
+            out.push((at(o, 140.0, DELETE_Y, 16.0, 16.0), Hit::Up));
+            out.push((at(o, 158.0, DELETE_Y, 16.0, 16.0), Hit::Down));
+            out.push((at(o, 176.0, DELETE_Y, 34.0, 16.0), Hit::Hide));
+            out.push((at(o, 212.0, DELETE_Y, 36.0, 16.0), Hit::Delete));
             out.push((at(o, 176.0, 132.0, 72.0, 20.0), Hit::Stock));
             out.push((mode_rect(o, false), Hit::Mode(false)));
             out.push((mode_rect(o, true), Hit::Mode(true)));
@@ -336,8 +351,32 @@ fn hits(v: &JoonView, ui: &Ui, o: [f32; 2]) -> Vec<(Rect, Hit)> {
             }
             out.push((at(o, 8.0, 30.0, 240.0, 24.0 * PLAYER_ROWS as f32), Hit::PlayersList));
         }
+        Tab::Share => {
+            if v.trades.get(ui.chosen).is_some_and(|t| t.parts.iter().any(Option::is_some)) {
+                for r in 0..SHARE_ROWS {
+                    let i = ui.share_top + r;
+                    if i < sharable(v).len() {
+                        out.push((share_rect(o, r), Hit::ShareWith(i)));
+                    }
+                }
+            }
+            out.push((at(o, 8.0, SHARE_TOP, 240.0, 24.0 * SHARE_ROWS as f32), Hit::SharesList));
+        }
     }
     out
+}
+
+/// The Share tab's rows: under a line saying which trade.
+const SHARE_TOP: f32 = 44.0;
+const SHARE_ROWS: usize = 6;
+
+fn share_rect(o: [f32; 2], r: usize) -> Rect {
+    at(o, 8.0, SHARE_TOP + 24.0 * r as f32, 232.0, 22.0)
+}
+
+/// The players a trade may be shared with: everyone in her dimension but her owner.
+fn sharable(v: &JoonView) -> Vec<&crate::net::ShownPlayer> {
+    v.players.iter().filter(|p| !p.you).collect()
 }
 
 fn hit_at(v: &JoonView, ui: &Ui, o: [f32; 2], mouse: [f32; 2]) -> Option<Hit> {
@@ -385,6 +424,17 @@ pub(crate) fn pressed(window: Rect, mouse: [f32; 2], button: i32, shift: bool) {
             }
             Hit::Clear if count(ui.part) > 0 => Some(JoonAct::Count { trade, part: ui.part, count: 0 }),
             Hit::Delete if ui.chosen < v.trades.len() => Some(JoonAct::Delete { trade }),
+            Hit::Up if ui.chosen > 0 && ui.chosen < v.trades.len() => {
+                // The trade stays chosen as it moves.
+                ui.chosen -= 1;
+                Some(JoonAct::Move { trade, up: true })
+            }
+            Hit::Down if ui.chosen + 1 < v.trades.len() => {
+                ui.chosen += 1;
+                Some(JoonAct::Move { trade, up: false })
+            }
+            Hit::Hide if t.is_some_and(|t| t.parts.iter().any(Option::is_some)) => Some(JoonAct::Hide { trade }),
+            Hit::ShareWith(i) => sharable(&v).get(i).map(|p| JoonAct::Share { trade, player: p.uuid }),
             Hit::Stock => {
                 ui.want_close = true;
                 Some(JoonAct::Stock)
@@ -452,6 +502,8 @@ pub(crate) fn scrolled(window: Rect, mouse: [f32; 2], by: f64) {
             roll(&mut ui.found_top, ui.found.len().div_ceil(9), FOUND_ROWS);
         } else if ui.tab == Tab::Trades {
             roll(&mut ui.trades_top, trade_rows(&v), TRADE_ROWS);
+        } else if ui.tab == Tab::Share {
+            roll(&mut ui.share_top, sharable(&v).len(), SHARE_ROWS);
         } else {
             roll(&mut ui.players_top, v.players.len(), PLAYER_ROWS);
         }
@@ -716,7 +768,7 @@ pub(crate) fn draw(host: &dyn ClientHost, d: &mut dyn DrawContext, window: Rect,
     let Some(Some((v, tab, chosen, part, tops, s))) = UI.lock().ok().map(|g| {
         g.as_ref().and_then(|ui| {
             let s = Search { on: ui.all_items, query: ui.query.clone(), found: ui.found.clone(), top: ui.found_top };
-            ui.view.clone().map(|v| (v, ui.tab, ui.chosen, ui.part, (ui.trades_top, ui.players_top, ui.offer_top), s))
+            ui.view.clone().map(|v| (v, ui.tab, ui.chosen, ui.part, (ui.trades_top, ui.players_top, ui.offer_top, ui.share_top), s))
         })
     }) else {
         return;
@@ -727,16 +779,17 @@ pub(crate) fn draw(host: &dyn ClientHost, d: &mut dyn DrawContext, window: Rect,
     if v.visitor {
         draw_offer(host, d, &v, o, mouse, tops.2, &mut tip);
     } else {
-        // The tab not chosen sits behind the panel, the chosen one is part of it.
-        let other = if tab == Tab::Trades { Tab::Send } else { Tab::Trades };
-        let tr = tab_rect(o, other);
-        panel(d, [tr[0], tr[1] + 2.0, tr[2], tr[3]]);
-        d.fill([tr[0] + 3.0, tr[1] + 5.0, tr[2] - 6.0, tr[3] - 6.0], 0xFFA0_A0A0);
+        // The tabs not chosen sit behind the panel, the chosen one is part of it.
+        for (other, _) in TABS.iter().filter(|(t, _)| *t != tab) {
+            let tr = tab_rect(o, *other);
+            panel(d, [tr[0], tr[1] + 2.0, tr[2], tr[3]]);
+            d.fill([tr[0] + 3.0, tr[1] + 5.0, tr[2] - 6.0, tr[3] - 6.0], 0xFFA0_A0A0);
+        }
         panel(d, [o[0], o[1], PW, PH]);
         let cr = tab_rect(o, tab);
         panel(d, cr);
         d.fill([cr[0] + 3.0, cr[1] + 3.0, cr[2] - 6.0, cr[3]], PANEL);
-        for (t, name) in [(Tab::Trades, "Trades"), (Tab::Send, "Send"), ] {
+        for (t, name) in TABS {
             let r = tab_rect(o, t);
             let w = d.text_width(name);
             let y = if t == tab { r[1] + 7.0 } else { r[1] + 9.0 };
@@ -745,6 +798,7 @@ pub(crate) fn draw(host: &dyn ClientHost, d: &mut dyn DrawContext, window: Rect,
         match tab {
             Tab::Trades => draw_trades(host, d, &v, o, mouse, (chosen, part, tops.0), &s, &mut tip),
             Tab::Send => draw_send(d, &v, o, mouse, tops.1),
+            Tab::Share => draw_share(host, d, &v, o, mouse, chosen, tops.3, &mut tip),
         }
     }
     if let Some(tip) = tip {
@@ -773,7 +827,12 @@ fn draw_trades(host: &dyn ClientHost, d: &mut dyn DrawContext, v: &JoonView, o: 
         match v.trades.get(i).filter(|t| t.parts.iter().any(Option::is_some)) {
             Some(t) => {
                 trade_items(host, d, t, rr[0] + 2.0, rr[1] + 1.0, mouse, tip);
+                if t.hidden {
+                    // Faded: kept, but offered to nobody it isn't shared with.
+                    d.fill([rr[0] + 1.0, rr[1] + 1.0, rr[2] - 26.0, rr[3] - 2.0], 0x90C6_C6C6);
+                }
                 let (text, argb) = match t.stock {
+                    _ if t.hidden => ("hid".to_owned(), DIM),
                     u32::MAX => ("gift".to_owned(), DIM),
                     0 => ("out".to_owned(), RED),
                     n => (format!("x{}", n.min(999)), if i == chosen { 0xFFFF_FFFF } else { LABEL }),
@@ -822,9 +881,30 @@ fn draw_trades(host: &dyn ClientHost, d: &mut dyn DrawContext, v: &JoonView, o: 
     d.text(&count, [(field[0] + (field[2] - w) / 2.0).floor(), field[1] + 4.0], 0xFFE0_E0E0, true);
     button(d, at(o, 192.0, COUNT_Y, 16.0, 16.0), "+", mouse, n > 0 && n < 64);
     button(d, at(o, 212.0, COUNT_Y, 36.0, 16.0), "Clear", mouse, n > 0);
-    button(d, at(o, 140.0, DELETE_Y, 108.0, 16.0), "Delete trade", mouse, chosen < v.trades.len());
+    let set = t.is_some_and(|t| t.parts.iter().any(Option::is_some));
+    button(d, at(o, 140.0, DELETE_Y, 16.0, 16.0), "^", mouse, chosen > 0 && chosen < v.trades.len());
+    button(d, at(o, 158.0, DELETE_Y, 16.0, 16.0), "v", mouse, chosen + 1 < v.trades.len());
+    let hidden = t.is_some_and(|t| t.hidden);
+    button(d, at(o, 176.0, DELETE_Y, 34.0, 16.0), if hidden { "Show" } else { "Hide" }, mouse, set);
+    button(d, at(o, 212.0, DELETE_Y, 36.0, 16.0), "Delete", mouse, chosen < v.trades.len());
+    for (r, tip_text) in [
+        (at(o, 140.0, DELETE_Y, 16.0, 16.0), "Move up"),
+        (at(o, 158.0, DELETE_Y, 16.0, 16.0), "Move down"),
+        (at(o, 176.0, DELETE_Y, 34.0, 16.0), "Hidden: kept, but offered only to who it is shared with (Share tab)"),
+    ] {
+        if inside(r, mouse) && tip.is_none() {
+            *tip = Some(tip_text.to_owned());
+        }
+    }
     let (status, argb) = match t.filter(|t| t.parts.iter().any(Option::is_some)) {
         None => ("Pick a slot, then an item".to_owned(), DIM),
+        Some(t) if t.hidden => (
+            match t.shared.len() {
+                0 => "Hidden from everyone".to_owned(),
+                n => format!("Hidden: {n} still see it"),
+            },
+            0xFF2E_3460,
+        ),
         Some(t) if got(t).is_empty() => ("They get nothing: a gift".to_owned(), DIM),
         Some(t) if t.stock == 0 => ("Out of stock".to_owned(), RED),
         Some(t) => (format!("In stock for {} trades", t.stock.min(9999)), GREEN),
@@ -910,6 +990,44 @@ fn toggle(d: &mut dyn DrawContext, r: Rect, label: &str, mouse: [f32; 2], on: bo
 
 fn blink() -> bool {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(true, |t| t.as_millis() / 500 % 2 == 0)
+}
+
+/// The Share tab: who still sees the chosen trade while it is hidden.
+#[allow(clippy::too_many_arguments)]
+fn draw_share(host: &dyn ClientHost, d: &mut dyn DrawContext, v: &JoonView, o: [f32; 2], mouse: [f32; 2], chosen: usize, top: usize, tip: &mut Option<String>) {
+    label(d, "Who sees a hidden trade", [o[0] + 8.0, o[1] + 8.0], LABEL);
+    let Some(t) = v.trades.get(chosen).filter(|t| t.parts.iter().any(Option::is_some)) else {
+        label(d, "Pick a trade in the Trades tab first", [o[0] + 8.0, o[1] + 20.0], RED);
+        return;
+    };
+    trade_items(host, d, t, o[0] + 8.0, o[1] + 21.0, mouse, tip);
+    let state = if t.hidden { "Hidden: only these see it" } else { "Shown to all (hide it to share)" };
+    let state = fit(d, state, 120.0);
+    right_label(d, &state, o[0] + PW - 8.0, o[1] + 26.0, if t.hidden { 0xFF2E_3460 } else { DIM });
+    let players = sharable(v);
+    if players.is_empty() {
+        label(d, "Nobody else is in her dimension", [o[0] + 12.0, o[1] + SHARE_TOP + 6.0], DIM);
+    }
+    for r in 0..SHARE_ROWS {
+        let i = top + r;
+        let Some(p) = players.get(i) else { break };
+        let rr = share_rect(o, r);
+        let on = t.shared.contains(&p.uuid);
+        toggle(d, rr, "", mouse, on);
+        let name = fit(d, &p.name, rr[2] - 70.0);
+        let text = if on { 0xFFFF_FFA0 } else { 0xFFE0_E0E0 };
+        d.text(&name, [rr[0] + 6.0, rr[1] + 7.0], text, true);
+        let status = if on { "Sees it" } else { "Share" };
+        let sw = d.text_width(status);
+        d.text(status, [rr[0] + rr[2] - 6.0 - sw, rr[1] + 7.0], text, true);
+    }
+    scrollbar(d, [o[0] + 244.0, o[1] + SHARE_TOP, 4.0, 24.0 * SHARE_ROWS as f32], top, players.len(), SHARE_ROWS);
+    let away = t.shared.iter().filter(|u| !players.iter().any(|p| p.uuid == **u)).count();
+    if away > 0 {
+        label(d, &format!("And {away} not here now"), [o[0] + 8.0, o[1] + 192.0], DIM);
+    }
+    label(d, "Hide a trade to keep it without", [o[0] + 8.0, o[1] + 200.0], DIM);
+    label(d, "setting it again; these still see it.", [o[0] + 8.0, o[1] + 210.0], DIM);
 }
 
 fn draw_send(d: &mut dyn DrawContext, v: &JoonView, o: [f32; 2], mouse: [f32; 2], top: usize) {
@@ -1022,7 +1140,7 @@ mod tests {
                 parts: [Some(("minecraft:emerald".into(), 2)), None, None, None, Some(("minecraft:bread".into(), 6)), None, None, None],
                 stock: 3,
                 affordable: true,
-                notes: Default::default(),
+                ..ShownTrade::default()
             }],
             items: vec![Some(("minecraft:dirt".into(), 10)); 37],
             players: vec![ShownPlayer { uuid: 7, name: "Steve".into(), wait: 0, you: false }],
@@ -1036,7 +1154,7 @@ mod tests {
         let o = origin(window);
         let panel = [o[0], o[1] - 20.0, PW, PH + 20.0];
         let v = owner_view();
-        for tab in [Tab::Trades, Tab::Send] {
+        for tab in [Tab::Trades, Tab::Send, Tab::Share] {
             let ui = Ui { tab, ..Ui::default() };
             for (r, h) in hits(&v, &ui, o) {
                 assert!(r[0] >= panel[0] && r[1] >= panel[1], "{h:?} {r:?}");
@@ -1069,6 +1187,30 @@ mod tests {
         assert_eq!(ui.part, 1);
         assert_eq!(ui.tab, Tab::Send);
         assert_eq!(ui.outbox, vec![JoonAct::Set { trade: 0, part: 0, slot: 4, one: false }, JoonAct::Send { player: 7 }]);
+    }
+
+    #[test]
+    fn trades_move_hide_and_share() {
+        let window = [0.0, 0.0, 427.0, 240.0];
+        let o = origin(window);
+        let centre = |r: Rect| [r[0] + r[2] / 2.0, r[1] + r[3] / 2.0];
+        let mut v = owner_view();
+        v.trades.push(v.trades[0].clone());
+        v.players.push(ShownPlayer { uuid: 9, name: "Me".into(), wait: 0, you: true });
+        {
+            let mut g = UI.lock().unwrap();
+            *g = Some(Ui { view: Some(v), open: true, chosen: 1, ..Ui::default() });
+        }
+        // Up: the second trade becomes the first, and stays chosen.
+        pressed(window, centre(at(o, 140.0, DELETE_Y, 16.0, 16.0)), 0, false);
+        pressed(window, centre(at(o, 176.0, DELETE_Y, 34.0, 16.0)), 0, false);
+        pressed(window, centre(tab_rect(o, Tab::Share)), 0, false);
+        // Only Steve is listed: her owner can't be shared with.
+        pressed(window, centre(share_rect(o, 0)), 0, false);
+        pressed(window, centre(share_rect(o, 1)), 0, false);
+        let ui = UI.lock().unwrap().take().unwrap();
+        assert_eq!(ui.chosen, 0);
+        assert_eq!(ui.outbox, vec![JoonAct::Move { trade: 1, up: true }, JoonAct::Hide { trade: 0 }, JoonAct::Share { trade: 0, player: 7 }]);
     }
 
     #[test]

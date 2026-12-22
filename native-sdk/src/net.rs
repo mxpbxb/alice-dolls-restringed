@@ -304,6 +304,9 @@ pub struct ShownTrade {
     pub affordable: bool,
     /// For each part, what an enchanted book in it holds ("Sharpness III, Mending"); else empty.
     pub notes: [String; crate::joon::PARTS],
+    /// Her owner's screen only: whether it is hidden, and who sees it while it is.
+    pub hidden: bool,
+    pub shared: Vec<u128>,
 }
 
 /// A player she can be sent to.
@@ -366,6 +369,10 @@ pub fn encode_joon(v: Option<&JoonView>) -> Vec<u8> {
         w.u32(t.stock);
         w.u8(u8::from(t.affordable));
         t.notes.iter().for_each(|n| w.str(n));
+        w.u8(u8::from(t.hidden));
+        let shared = &t.shared[..t.shared.len().min(MAX_JOON)];
+        w.u16(shared.len());
+        shared.iter().for_each(|u| w.0.extend_from_slice(&u.to_le_bytes()));
     }
     let items = &v.items[..v.items.len().min(MAX_JOON)];
     w.u16(items.len());
@@ -403,7 +410,10 @@ pub fn decode_joon(data: &[u8]) -> Result<Option<JoonView>, ()> {
                 for n in &mut notes {
                     *n = r.str()?;
                 }
-                Some(ShownTrade { parts, stock, affordable, notes })
+                let hidden = r.u8()? != 0;
+                let n = r.count(MAX_JOON)?;
+                let shared = (0..n).map(|_| Some(u128::from_le_bytes(r.take::<16>()?))).collect::<Option<Vec<_>>>()?;
+                Some(ShownTrade { parts, stock, affordable, notes, hidden, shared })
             })
             .collect::<Option<Vec<_>>>()?;
         let n = r.count(MAX_JOON)?;
@@ -442,6 +452,12 @@ pub enum JoonAct {
     Close,
     /// Part `part` of trade `trade` set to one of item `id`, picked from every item in the game.
     SetId { trade: u8, part: u8, id: String },
+    /// A trade moved one place up or down her list.
+    Move { trade: u8, up: bool },
+    /// A trade hidden, or shown again.
+    Hide { trade: u8 },
+    /// A player added to or taken off who sees a hidden trade.
+    Share { trade: u8, player: u128 },
 }
 
 pub fn encode_joon_act(a: JoonAct) -> Vec<u8> {
@@ -462,6 +478,12 @@ pub fn encode_joon_act(a: JoonAct) -> Vec<u8> {
             [8, trade, part].iter().for_each(|&b| w.u8(b));
             w.str(&id);
         }
+        JoonAct::Move { trade, up } => [9, trade, u8::from(up)].iter().for_each(|&b| w.u8(b)),
+        JoonAct::Hide { trade } => [10, trade].iter().for_each(|&b| w.u8(b)),
+        JoonAct::Share { trade, player } => {
+            [11, trade].iter().for_each(|&b| w.u8(b));
+            w.0.extend_from_slice(&player.to_le_bytes());
+        }
     }
     w.0
 }
@@ -478,6 +500,9 @@ pub fn decode_joon_act(data: &[u8]) -> Option<JoonAct> {
         6 => JoonAct::Home,
         7 => JoonAct::Close,
         8 => JoonAct::SetId { trade: r.u8()?, part: r.u8()?, id: r.str()? },
+        9 => JoonAct::Move { trade: r.u8()?, up: r.u8()? != 0 },
+        10 => JoonAct::Hide { trade: r.u8()? },
+        11 => JoonAct::Share { trade: r.u8()?, player: u128::from_le_bytes(r.take::<16>()?) },
         _ => return None,
     };
     r.0.is_empty().then_some(a)
@@ -828,6 +853,8 @@ mod tests {
                 stock: 4,
                 affordable: true,
                 notes: std::array::from_fn(|p| if p == 1 { "Sharpness III, Mending".into() } else { String::new() }),
+                hidden: true,
+                shared: vec![3, u128::MAX],
             }],
             items: vec![None, Some(("minecraft:dirt".into(), 64))],
             players: vec![ShownPlayer { uuid: u128::MAX - 7, name: "Steve".into(), wait: 30, you: false }],

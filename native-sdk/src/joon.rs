@@ -26,10 +26,74 @@ pub const GET: usize = 4;
 pub const PARTS: usize = PAY + GET;
 
 /// One trade: what the visited player pays (up to four stacks) and what they get (up to four).
+/// A hidden trade is kept as it is but offered to nobody, unless it is shared with them (`shared`,
+/// as a locked gap is): her owner may hide one for a while without setting it again later.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Trade {
     pub cost: [Option<ItemStack>; PAY],
     pub result: [Option<ItemStack>; GET],
+    pub hidden: bool,
+    /// Who still sees it while it is hidden.
+    pub shared: Vec<u128>,
+}
+
+/// The most players a hidden trade is shared with.
+pub const MAX_SHARED: usize = 32;
+
+/// Whether `viewer` is offered `t`: a set trade that isn't hidden, or is shared with them. Her
+/// owner sees all of hers.
+pub fn sees(t: &Trade, viewer: u128, owner: u128) -> bool {
+    t.is_set() && (!t.hidden || viewer == owner || t.shared.contains(&viewer))
+}
+
+/// Trade `i` moved one place up (towards the start) or down; false when it can't go.
+pub fn move_trade(trades: &mut [Trade], i: usize, up: bool) -> bool {
+    let j = if up { i.checked_sub(1) } else { Some(i + 1) };
+    match j {
+        Some(j) if i < trades.len() && j < trades.len() => {
+            trades.swap(i, j);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// `player` added to or taken off who sees hidden trade `t`.
+pub fn toggle_shared(t: &mut Trade, player: u128) {
+    if let Some(k) = t.shared.iter().position(|p| *p == player) {
+        t.shared.remove(k);
+    } else if t.shared.len() < MAX_SHARED {
+        t.shared.push(player);
+    }
+}
+
+fn uuid_tag(u: u128) -> Tag {
+    Tag::String(format!("{u:032x}").as_str().into())
+}
+
+fn tag_uuid(t: &Tag) -> Option<u128> {
+    match t {
+        Tag::String(s) => u128::from_str_radix(&s.to_string_lossy(), 16).ok(),
+        _ => None,
+    }
+}
+
+/// A trade's hidden flag and who it is shared with, as saved.
+fn flags_into(c: &mut mod_api::Compound, t: &Trade) {
+    if t.hidden {
+        c.insert("Hidden".into(), Tag::Byte(1));
+    }
+    if !t.shared.is_empty() {
+        c.insert("Shared".into(), Tag::List(t.shared.iter().map(|u| uuid_tag(*u)).collect()));
+    }
+}
+
+fn flags_from(c: Option<&Tag>, t: &mut Trade) {
+    let Some(c) = c else { return };
+    t.hidden = matches!(c.get("Hidden"), Some(Tag::Byte(b)) if *b != 0);
+    if let Some(Tag::List(l)) = c.get("Shared") {
+        t.shared = l.iter().filter_map(tag_uuid).take(MAX_SHARED).collect();
+    }
 }
 
 impl Trade {
@@ -308,14 +372,25 @@ pub fn encode_trades(trades: &[Trade]) -> Tag {
     Tag::List(
         trades
             .iter()
-            .map(|t| Tag::Compound([("Items".into(), crate::stacks::encode_items(&saved(t)))].into()))
+            .map(|t| {
+                let mut c: mod_api::Compound = [("Items".into(), crate::stacks::encode_items(&saved(t)))].into();
+                flags_into(&mut c, t);
+                Tag::Compound(c)
+            })
             .collect(),
     )
 }
 
 pub fn decode_trades(tag: Option<&Tag>) -> Vec<Trade> {
     let Some(Tag::List(list)) = tag else { return Vec::new() };
-    list.iter().take(MAX_TRADES).map(|t| from_saved(crate::stacks::decode_items(t.get("Items"), PARTS))).collect()
+    list.iter()
+        .take(MAX_TRADES)
+        .map(|t| {
+            let mut trade = from_saved(crate::stacks::decode_items(t.get("Items"), PARTS));
+            flags_from(Some(t), &mut trade);
+            trade
+        })
+        .collect()
 }
 
 /// Where a doll item keeps her trades, in its container: three slots a trade, past its baubles and
@@ -340,9 +415,22 @@ pub fn trades_to_item(trades: &[Trade]) -> Vec<(u8, ItemStack)> {
             }
         }
     }
-    if !more.is_empty() {
+    // Which trades are hidden, and who sees them, ride in the same stack's custom data.
+    let mut flags = Vec::new();
+    for t in trades.iter().take(MAX_TRADES) {
+        let mut c = mod_api::Compound::new();
+        flags_into(&mut c, t);
+        flags.push(Tag::Compound(c));
+    }
+    let flagged = trades.iter().any(|t| t.hidden || !t.shared.is_empty());
+    if !more.is_empty() || flagged {
         let mut holder = ItemStack::new("minecraft:paper", 1);
-        holder.extra = Some(Box::new(crate::stacks::StackData { container: more, ..Default::default() }));
+        let mut data = crate::stacks::StackData { container: more, ..Default::default() };
+        if flagged {
+            let custom: mod_api::Compound = [("JoonTrades".into(), Tag::List(flags))].into();
+            data.opaque_components.insert("minecraft:custom_data".into(), Tag::Compound(custom));
+        }
+        holder.extra = Some(Box::new(data));
         out.push((MORE_TRADES_IN_ITEM, holder));
     }
     out
@@ -350,8 +438,14 @@ pub fn trades_to_item(trades: &[Trade]) -> Vec<(u8, ItemStack)> {
 
 pub fn trades_from_item(container: &[(u8, ItemStack)]) -> Vec<Trade> {
     let mut saved = vec![vec![None; PARTS]; MAX_TRADES];
+    let mut flags: Vec<Tag> = Vec::new();
     for (slot, s) in container {
         if *slot == MORE_TRADES_IN_ITEM {
+            if let Some(Tag::Compound(custom)) = s.extra.as_ref().and_then(|e| e.opaque_components.get(&"minecraft:custom_data".into()))
+                && let Some(Tag::List(l)) = custom.get(&"JoonTrades".into())
+            {
+                flags = l.clone();
+            }
             for (k, part) in s.container() {
                 let k = usize::from(*k);
                 if k < MAX_TRADES * MORE {
@@ -364,6 +458,9 @@ pub fn trades_from_item(container: &[(u8, ItemStack)]) -> Vec<Trade> {
         saved[at / OLD_PARTS][at % OLD_PARTS] = Some(s.clone());
     }
     let mut trades: Vec<Trade> = saved.into_iter().map(from_saved).collect();
+    for (t, f) in trades.iter_mut().zip(&flags) {
+        flags_from(Some(f), t);
+    }
     while trades.last().is_some_and(|t| !t.is_set()) {
         trades.pop();
     }
@@ -579,4 +676,31 @@ mod tests {
         assert_eq!(clock(200), "3:20");
         assert_eq!(clock(5), "0:05");
     }
+
+    #[test]
+    fn hidden_trades_and_who_sees_them_are_kept() {
+        let set = |n| Trade { result: [Some(ItemStack::new("minecraft:bread", n)), None, None, None], ..Trade::default() };
+        let mut a = set(1);
+        a.hidden = true;
+        a.shared = vec![7, u128::MAX];
+        let trades = vec![set(2), a.clone(), set(3)];
+        assert_eq!(decode_trades(Some(&encode_trades(&trades))), trades);
+        assert_eq!(trades_from_item(&trades_to_item(&trades)), trades);
+        // Who is offered it: her owner and who it is shared with.
+        assert!(sees(&a, 1, 1) && sees(&a, 7, 1) && !sees(&a, 8, 1));
+        assert!(sees(&trades[0], 8, 1));
+        let mut b = a.clone();
+        toggle_shared(&mut b, 7);
+        assert_eq!(b.shared, vec![u128::MAX]);
+        toggle_shared(&mut b, 5);
+        assert_eq!(b.shared, vec![u128::MAX, 5]);
+        let mut list = trades.clone();
+        assert!(move_trade(&mut list, 1, true) && list[0] == a);
+        assert!(!move_trade(&mut list, 0, true));
+        assert!(!move_trade(&mut list, 2, false));
+        // Trades without flags keep reading as before.
+        let plain = vec![set(4)];
+        assert_eq!(trades_to_item(&plain).iter().filter(|(s, _)| *s == MORE_TRADES_IN_ITEM).count(), 0);
+    }
 }
+
