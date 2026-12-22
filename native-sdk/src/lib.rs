@@ -548,6 +548,19 @@ fn nearest_point(at: [f64; 3], points: impl IntoIterator<Item = [f64; 3]>) -> Op
 
 static CATCH_ROLLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x9e37_79b9);
 
+/// The catches that come in enchanted, as fishing treasure's do (`enchant_with_levels` 30 from
+/// `#minecraft:on_random_loot`): a book becomes an enchanted book.
+const ENCHANTED_CATCHES: [&str; 3] = ["minecraft:book", "minecraft:bow", "minecraft:fishing_rod"];
+
+/// `stack` enchanted at level 30 by doll `doll`'s level's random; None when the roll was refused.
+fn enchant_catch(host: &mut dyn ServerHost, doll: u32, stack: &ItemStack) -> Option<ItemStack> {
+    let level = host.entity(doll)?.level(host)?;
+    let game = stack.to_game(host)?;
+    let pool = mod_api::Identifier::parse("minecraft:on_random_loot").ok()?;
+    let rolled = mod_api::ItemResource::of(&game).enchant_randomly(host, level, 30, &pool).ok()??;
+    ItemStack::from_game(host, &rolled.to_stack(1)?)
+}
+
 /// What a catch gives in experience, as `FishingHook.retrieve` does: 1 to 6 points, by `roll`.
 fn fishing_xp(roll: u32) -> u32 {
     let mut x = roll.wrapping_mul(0x9e37_79b9);
@@ -5932,8 +5945,14 @@ impl Hooks for Mod {
         // Wakasagi's catches, into her inventory; what doesn't fit, to her owner.
         for (doll, item) in goals::take_catches() {
             let Some(mut items) = goals::inventory(doll) else { continue };
-            let stack = ItemStack::new(item, 1);
-            let max = max_stack_size(host, item).unwrap_or(64);
+            let mut stack = ItemStack::new(item, 1);
+            // Treasure comes in enchanted, as a player's does: the book, the bow, the rod.
+            if ENCHANTED_CATCHES.contains(&item)
+                && let Some(enchanted) = enchant_catch(host, doll, &stack)
+            {
+                stack = enchanted;
+            }
+            let max = max_stack_size(host, &stack.item).unwrap_or(64);
             if store_some(&mut items, &stack, max) > 0
                 && let Some(k) = known(doll)
             {

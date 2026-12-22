@@ -4619,7 +4619,12 @@ fn catch(m: &mut Mob, luck: u32) -> &'static str {
         "minecraft:lily_pad", "minecraft:leather_boots", "minecraft:leather", "minecraft:bone", "minecraft:potion",
         "minecraft:string", "minecraft:bowl", "minecraft:stick", "minecraft:ink_sac", "minecraft:tripwire_hook",
     ];
-    const TREASURE: [&str; 5] = ["minecraft:name_tag", "minecraft:saddle", "minecraft:nautilus_shell", "minecraft:bow", "minecraft:fishing_rod"];
+    // Vanilla's treasure, the book four times over as Misogynist Unexpansion weighs it: four
+    // treasure catches in nine are books. The book, bow and rod are enchanted as they come in.
+    const TREASURE: [&str; 9] = [
+        "minecraft:name_tag", "minecraft:saddle", "minecraft:nautilus_shell", "minecraft:bow", "minecraft:fishing_rod",
+        "minecraft:book", "minecraft:book", "minecraft:book", "minecraft:book",
+    ];
     // Luck of the Sea, as vanilla's weights shift: about two points a level from junk to treasure.
     let luck = luck.min(3) as i32;
     let junk = 10 - 2 * luck;
