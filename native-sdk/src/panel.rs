@@ -382,4 +382,19 @@ pub(crate) fn draw_maid(host: &dyn mod_api::ClientHost, draw: &mut dyn mod_api::
         }
     }
     gui.inventory_slots(8.0, 31.0 + 18.0 * rows as f32);
+    // The menu's last row is its chip slots: a chip's outline in each, drawn under what is in
+    // them, so it shows in the empty ones, as the armour slots have theirs.
+    if buttons == MENU_BUTTONS {
+        for i in chip_slots(rows) {
+            let (sx, sy) = (x + 8.0 + 18.0 * (i % 9) as f32, y + 18.0 + 18.0 * (i / 9) as f32);
+            draw.sprite(CHIP_OUTLINE, [0.0, 0.0, 16.0, 16.0], [sx, sy, 16.0, 16.0], None);
+        }
+    }
+}
+
+const CHIP_OUTLINE: &str = "alice_dolls_native:gui/extension_slot";
+
+/// The menu's chip slots, by screen slot: its last row, under the buttons and the bauble grid.
+fn chip_slots(rows: usize) -> std::ops::Range<usize> {
+    rows.saturating_sub(1) * 9..rows * 9
 }
