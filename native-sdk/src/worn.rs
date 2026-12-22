@@ -344,6 +344,8 @@ fn data_in(doll: &Doll, owner: u128, stack: &DollStack) -> DollData {
         extensions: crate::extensions_in(stack),
         favour,
         form_level,
+        filter: crate::filter_in(stack).0,
+        whitelist: crate::filter_in(stack).1,
         ..DollData::default()
     }
 }
@@ -359,6 +361,8 @@ fn stack_with(stack: &DollStack, doll: &'static Doll, data: &DollData) -> DollSt
         favour: data.favour,
         form_level: data.form_level,
         trades: Vec::new(),
+        filter: data.filter.clone(),
+        whitelist: data.whitelist,
     };
     let container =
         crate::belongings(&known).into_iter().next().and_then(|s| s.extra).map(|e| e.container).unwrap_or_default();

@@ -74,7 +74,7 @@ all of one set to 1, and past the number of one set to 2 or more (set to 2, it k
 rest. An empty list voids nothing, and a doll never voids its armour, its shield, a Russia doll's
 torches or a doll it carries. Joon has no filter: her inventory is her stock. Ring the doll bell to pick which of your
 dolls come back to you (tick them, then ring from the screen); sneak and ring it to bring them all. Sneak and right-click it empty-handed
-to pick it up: like a shulker box, its item keeps its inventory, love and experience. A doll on
+to pick it up: like a shulker box, its item keeps its inventory, love, experience and void filter (whitelist or blacklist too). A doll on
 your head stays out of your view in first person and keeps its reports to itself, and its baubles
 protect you too (the fire bauble from lava and fire). Dolls are frail: the small ones (Shanghai, the
 Horai, Ooedo, Germany, London, Russia and Moscow) have 14 health, the character dolls 24, the Goliath

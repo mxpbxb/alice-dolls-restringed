@@ -730,6 +730,9 @@ struct Known {
     favour: u32,
     form_level: u32,
     trades: Vec<joon::Trade>,
+    /// Its void filter, and whether it is a whitelist.
+    filter: Vec<Option<ItemStack>>,
+    whitelist: bool,
 }
 
 static KNOWN: LazyLock<Mutex<HashMap<u32, Known>>> = LazyLock::new(Default::default);
@@ -747,6 +750,8 @@ fn remember(id: u32, doll: &'static Doll, data: &DollData) {
                 favour: data.favour,
                 form_level: data.form_level,
                 trades: data.trades.clone(),
+                filter: data.filter.clone(),
+                whitelist: data.whitelist,
             },
         );
     }
@@ -935,7 +940,7 @@ fn doll_dies(host: &mut dyn ServerHost, id: u32) -> Flow {
     let saved = || -> Option<Known> {
         let doll = doll_of(host, id)?;
         let d = DOLL.get(host, Holder::Entity(id)).into_iter().next()?;
-        Some(Known { doll, owner: d.owner, items: d.items, baubles: d.baubles, extensions: d.extensions, favour: d.favour, form_level: d.form_level, trades: d.trades })
+        Some(Known { doll, owner: d.owner, items: d.items, baubles: d.baubles, extensions: d.extensions, favour: d.favour, form_level: d.form_level, trades: d.trades, filter: d.filter, whitelist: d.whitelist })
     };
     let Some(mut k) = forget(id).or_else(saved) else { return Flow::Continue };
     if let Some(live) = goals::inventory(id) {
@@ -1218,6 +1223,10 @@ fn belongings(k: &Known) -> Vec<ItemStack> {
         let data = item.extra.get_or_insert_with(|| Box::new(StackData::default()));
         data.container.push((FAVOUR_IN_ITEM, favour_marker(k.favour, k.form_level)));
     }
+    if let Some(holder) = filter_holder(&k.filter, k.whitelist) {
+        let data = item.extra.get_or_insert_with(|| Box::new(StackData::default()));
+        data.container.push((FILTER_IN_ITEM, holder));
+    }
     let trades = joon::trades_to_item(&k.trades);
     if !trades.is_empty() {
         let data = item.extra.get_or_insert_with(|| Box::new(StackData::default()));
@@ -1228,6 +1237,37 @@ fn belongings(k: &Known) -> Vec<ItemStack> {
 
 /// Where a doll item keeps its doll's favour, in its container: a named marker past its baubles.
 const FAVOUR_IN_ITEM: u8 = 250;
+
+/// Where a doll item keeps its doll's void filter: one stack holding its cells in its own
+/// container, its count 2 for a whitelist (1 for a blacklist).
+const FILTER_IN_ITEM: u8 = 248;
+
+/// The stack that keeps a void filter in a doll item; None for an empty blacklist, the default.
+fn filter_holder(filter: &[Option<ItemStack>], whitelist: bool) -> Option<ItemStack> {
+    let cells: Vec<(u8, ItemStack)> =
+        filter.iter().enumerate().filter_map(|(i, s)| Some((u8::try_from(i).ok()?, s.clone()?))).collect();
+    if cells.is_empty() && !whitelist {
+        return None;
+    }
+    let mut holder = ItemStack::new("minecraft:paper", if whitelist { 2 } else { 1 });
+    holder.extra = Some(Box::new(StackData { container: cells, ..StackData::default() }));
+    Some(holder)
+}
+
+/// The void filter a doll item carries, and whether it is a whitelist.
+fn filter_in(stack: &ItemStack) -> (Vec<Option<ItemStack>>, bool) {
+    let mut filter = vec![None; filter::CELLS];
+    let mut whitelist = false;
+    for (_, holder) in stack.container().iter().filter(|(i, _)| *i == FILTER_IN_ITEM) {
+        whitelist = holder.count >= 2;
+        for (i, s) in holder.container() {
+            if let Some(cell) = filter.get_mut(usize::from(*i)) {
+                *cell = Some(s.clone());
+            }
+        }
+    }
+    (filter, whitelist)
+}
 
 fn favour_marker(favour: u32, form_level: u32) -> ItemStack {
     let mut s = ItemStack::new("minecraft:paper", 1);
@@ -2716,6 +2756,8 @@ impl Mod {
                         favour: data.favour,
                         form_level: data.form_level,
                         trades: data.trades.clone(),
+                        filter: data.filter.clone(),
+                        whitelist: data.whitelist,
                     };
                     let post = posts::post_of(host, id, &data);
                     let Some(stack) = posts::belongings_at(&k, post.as_ref()).into_iter().next() else { return };
@@ -2962,6 +3004,8 @@ impl Mod {
             favour: lost.favour,
             form_level: lost.form_level,
             trades: lost.trades.clone(),
+            filter: lost.filter.clone(),
+            whitelist: lost.whitelist,
         };
         let Some(stack) = belongings(&k).into_iter().next() else { return };
         if !remove_entity(host, &dimension, hurt) {
@@ -3516,6 +3560,8 @@ impl Mod {
             favour: data.favour,
             form_level: data.form_level,
             trades: data.trades.clone(),
+            filter: data.filter.clone(),
+            whitelist: data.whitelist,
         };
         give_or_drop(host, player, posts::belongings_at(&k, post.as_ref()));
     }
@@ -4357,6 +4403,8 @@ fn spawn_doll(
             _ => goals::STANDBY,
         },
         trades: joon::trades_from_item(taken.container()),
+        filter: filter_in(taken).0,
+        whitelist: filter_in(taken).1,
         tag: new_tag(),
         ..DollData::default()
     };
@@ -5512,6 +5560,8 @@ impl Hooks for Mod {
             favour: data.favour,
             form_level: data.form_level,
             trades: data.trades.clone(),
+            filter: data.filter.clone(),
+            whitelist: data.whitelist,
         };
         give_or_drop(host, &player, belongings(&k));
         Flow::Cancel
@@ -6969,6 +7019,8 @@ mod tests {
             favour: 5,
             form_level: 0,
             trades: Vec::new(),
+            filter: Vec::new(),
+            whitelist: false,
         };
         let item = &belongings(&k)[0];
         assert_eq!(extensions_in(item), extensions);
@@ -7154,8 +7206,19 @@ mod tests {
             favour: 777,
             form_level: 3,
             trades: Vec::new(),
+            filter: Vec::new(),
+            whitelist: false,
         };
         let item = &belongings(&k)[0];
+        assert_eq!(favour_in(item), (777, 3));
+        // An empty blacklist, the default, adds nothing; a filter comes back cell by cell.
+        assert!(!item.container().iter().any(|(i, _)| *i == FILTER_IN_ITEM));
+        let mut filter = vec![None; filter::CELLS];
+        filter[0] = Some(ItemStack::new("minecraft:dirt", 1));
+        filter[filter::CELLS - 1] = Some(ItemStack::new("minecraft:cobblestone", 3));
+        let k = Known { filter: filter.clone(), whitelist: true, ..k };
+        let item = &belongings(&k)[0];
+        assert_eq!(filter_in(item), (filter, true));
         assert_eq!(favour_in(item), (777, 3));
         assert_eq!(items_in(item, horai.slots), vec![None; horai.slots]);
         assert_eq!(baubles_in(item), vec![None; goals::BAUBLE_SLOTS]);
