@@ -3,8 +3,8 @@
 //! Alice's dolls: Shanghai fights and steals, Horai finds and mines ore, Ooedo blows itself up
 //! next to monsters, Germany chops trees, London finds spawners, Russia gathers what is dropped and
 //! lights the dark with torches. The extras: Marisa and Reimu shoot danmaku, Aya takes photos,
-//! Goliath fights, Yuuka farms; Wakasagi keeps you company. Right-click one empty-handed to go
-//! Standby, Patrol, Follow, Rideon and back to Standby; with a Doll Core to switch its AI on and
+//! Goliath fights, Yuuka farms; Wakasagi keeps you company. Right-click one for its menu (its mode
+//! button goes Standby, Patrol, Follow, Rideon and back to Standby); with a Doll Core to switch its AI on and
 //! off (a doll obeys only the player who placed it); with a book to change how much it says; with a chest
 //! to open its inventory. Sneak and right-click it empty-handed, hit it with a Doll Core, or kill it,
 //! to get the item back.
@@ -3472,20 +3472,11 @@ impl Mod {
                 }
                 return Flow::Cancel;
             }
-            // Yukari has the one mode: following.
-            _ if name == goals::YUKARI => {}
+            // Any other item: her menu, as with an empty hand. A click no longer turns her
+            // through her modes; her menu's mode button does that.
             _ => {
-                data.mode = next_mode_of(name, data.mode);
-                if data.mode == goals::PATROL
-                    && let Some(at) = host.entity(id).and_then(|e| e.position(host))
-                {
-                    data.anchor = nearest_anchor(&player.dimension, player.uuid, at);
-                    if data.anchor.is_some() {
-                        say(host, id, &data, 2, "Anchored");
-                    }
-                }
-                say(host, id, &data, 1, mode_name(data.mode));
-                click(host, id);
+                panel::ask(player.uuid, id);
+                return Flow::Cancel;
             }
         }
         tell_state(id, &data);

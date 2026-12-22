@@ -53,7 +53,7 @@ Horai dolls mine coal and iron as with Fortune III (the rest with Silk Touch).
 A doll belongs to the player who placed it: it follows, rides and takes orders from them alone, and
 only they can pick it up, even with a Doll Core.
 
-Right-click a doll empty-handed for its menu, as Touhou Little Maid's. Two rows of buttons: its mode
+Right-click a doll empty-handed, or with any item it has no use for, for its menu, as Touhou Little Maid's. Two rows of buttons: its mode
 (click for the next: Standby, Patrol, Follow, Rideon; on Standby it stays on the block where it was
 placed or set to Standby, and goes back to it however far it is moved, until you change its mode or
 ring it to you with the bell), its anchor (click to anchor it to your nearest doll anchor in range;
