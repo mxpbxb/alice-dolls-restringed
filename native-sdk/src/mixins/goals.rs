@@ -4614,39 +4614,47 @@ fn wear_rod(m: &mut Mob, rod: Rod) {
 }
 
 fn catch(m: &mut Mob, luck: u32) -> &'static str {
-    const FISH: [(&str, i32); 4] = [("minecraft:cod", 60), ("minecraft:salmon", 25), ("minecraft:tropical_fish", 2), ("minecraft:pufferfish", 13)];
-    const JUNK: [&str; 10] = [
-        "minecraft:lily_pad", "minecraft:leather_boots", "minecraft:leather", "minecraft:bone", "minecraft:potion",
-        "minecraft:string", "minecraft:bowl", "minecraft:stick", "minecraft:ink_sac", "minecraft:tripwire_hook",
+    // A player's table (`gameplay/fishing`), with Misogynist Unexpansion's old fish odds.
+    // Fish: tropical fish 7 in 100, cod 55.
+    const FISH: [(&str, i32); 4] = [("minecraft:cod", 55), ("minecraft:salmon", 25), ("minecraft:tropical_fish", 7), ("minecraft:pufferfish", 13)];
+    // Junk, by vanilla's weights (bamboo, a jungle catch, and the worn rod, which would come in
+    // enchanted as the treasure rod does, left out).
+    const JUNK: [(&str, i32); 10] = [
+        ("minecraft:lily_pad", 17), ("minecraft:leather_boots", 10), ("minecraft:leather", 10), ("minecraft:bone", 10),
+        ("minecraft:potion", 10), ("minecraft:string", 5), ("minecraft:bowl", 10),
+        ("minecraft:stick", 5), ("minecraft:ink_sac", 1), ("minecraft:tripwire_hook", 10),
     ];
-    // Vanilla's treasure, the book four times over as Misogynist Unexpansion weighs it: four
-    // treasure catches in nine are books. The book, bow and rod are enchanted as they come in.
-    const TREASURE: [&str; 9] = [
-        "minecraft:name_tag", "minecraft:saddle", "minecraft:nautilus_shell", "minecraft:bow", "minecraft:fishing_rod",
-        "minecraft:book", "minecraft:book", "minecraft:book", "minecraft:book",
+    // Treasure, each as likely: the book, bow and rod are enchanted as they come in.
+    const TREASURE: [(&str, i32); 6] = [
+        ("minecraft:name_tag", 1), ("minecraft:saddle", 1), ("minecraft:nautilus_shell", 1), ("minecraft:bow", 1),
+        ("minecraft:fishing_rod", 1), ("minecraft:book", 1),
     ];
-    // Luck of the Sea, as vanilla's weights shift: about two points a level from junk to treasure.
-    let luck = luck.min(3) as i32;
-    let junk = 10 - 2 * luck;
-    let treasure = 5 + 2 * luck;
-    // Now and then she brings up an ink sac, one catch in twenty, whatever her luck.
-    if m.random.next_int_bound(20).unwrap_or(1) == 0 {
-        return "minecraft:ink_sac";
-    }
-    let roll = m.random.next_int_bound(100).unwrap_or(0);
-    if roll < 100 - junk - treasure {
-        let mut n = m.random.next_int_bound(100).unwrap_or(0);
-        for (fish, w) in FISH {
+    fn pick(m: &mut Mob, table: &[(&'static str, i32)]) -> &'static str {
+        let total: i32 = table.iter().map(|(_, w)| w).sum();
+        let mut n = m.random.next_int_bound(total).unwrap_or(0);
+        for &(item, w) in table {
             if n < w {
-                return fish;
+                return item;
             }
             n -= w;
         }
-        "minecraft:cod"
-    } else if roll < 100 - treasure {
-        JUNK[m.random.next_int_bound(JUNK.len() as i32).unwrap_or(0) as usize]
+        table[0].0
+    }
+    // Luck of the Sea, as the table's qualities shift it: fish 85 less one a level, junk 10 less
+    // two, treasure 5 and two more.
+    // Her own extra: an ink sac, one catch in twenty, whatever her luck.
+    if m.random.next_int_bound(20).unwrap_or(1) == 0 {
+        return "minecraft:ink_sac";
+    }
+    let luck = luck.min(3) as i32;
+    let (fish, junk, treasure) = (85 - luck, 10 - 2 * luck, 5 + 2 * luck);
+    let roll = m.random.next_int_bound(fish + junk + treasure).unwrap_or(0);
+    if roll < fish {
+        pick(m, &FISH)
+    } else if roll < fish + junk {
+        pick(m, &JUNK)
     } else {
-        TREASURE[m.random.next_int_bound(TREASURE.len() as i32).unwrap_or(0) as usize]
+        pick(m, &TREASURE)
     }
 }
 
