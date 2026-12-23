@@ -300,6 +300,24 @@ pub(crate) fn ask(player: u128) {
 }
 
 /// In `player`'s own tick: the storage doll on their back to open, if they asked: its carrier.
+/// The London Dolls on `player`'s back turned into Shanghais, all they carry kept.
+pub(crate) fn londons_to_shanghais(host: &mut dyn ServerHost, player: u128) {
+    let holder = Holder::Player(player);
+    let Ok(Some(mut items)) = ACCESSORIES.get_existing(host, holder) else { return };
+    let mut changed = false;
+    for place in items.iter_mut().flatten() {
+        let Some(was) = place.0.to_stack(1) else { continue };
+        let Some(new) = DollStack::from_game(host, &was).as_ref().and_then(crate::as_shanghai) else { continue };
+        if let Some(game) = new.to_game(host) {
+            place.0 = ItemResource::of(&game);
+            changed = true;
+        }
+    }
+    if changed {
+        let _ = ACCESSORIES.set(host, holder, items);
+    }
+}
+
 pub(crate) fn player_tick(host: &mut dyn ServerHost, player: PlayerRef) -> Option<u32> {
     let uuid = player.uuid();
     {

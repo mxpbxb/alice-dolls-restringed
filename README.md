@@ -22,7 +22,6 @@ Each recipe is the item in the top left, wool (Goliath: iron blocks), and a Doll
 | Horai | golden pickaxe | Finds ore (ancient debris too) and digs to it. Evolves into Diamond, then Netherite Horai, which earns no love for digging, only 5 for each quarry finished, a whole level for each giga quarry, and 10 for each diamond she digs out of either, and waits four seconds before heading off to its quarry so you can give it another order. Sneak and right-click any Horai with a golden pickaxe for the giga quarry: a 20x20 pit round where she stands, dug layer by layer down to bedrock. When it is done, or you give her another order, she leaves a line of ladders down the pit's wall from the corner where she began |
 | Ooedo | TNT | Walks up to hostile mobs and explodes; no explosion hurts it |
 | Germany | golden axe | Finds trees and chops them down, half as quick again as an axe, the whole trunk with no stump left; with saplings of that wood picked up she plants one where the trunk stood (on dirt or grass), or four on a 2×2 trunk when she has four |
-| London | eye of ender | Reports the spawners above and below it |
 | Russia | chest | 36 slots: picks up what is dropped around it, lights dark places with torches; bound to another doll with a lead, follows it. Evolves into Moscow |
 | Moscow | (from Russia) | 54 slots of 128, one slot and two to a stack more for each level after it evolves (to 64 slots). Follows the doll it is bound to and takes what it gathers |
 | Marisa | fire charge | Shoots homing stars at hostile mobs |
@@ -37,6 +36,8 @@ Each recipe is the item in the top left, wool (Goliath: iron blocks), and a Doll
 | Joon | gold and emerald blocks | A trader with a large chest of stock (54 slots) and no armour or baubles. She follows from the moment she is placed, and takes the modes the other dolls do. Right-click her for her menu; its emerald button opens her screen, with three tabs. **Trades**: up to twelve, villager style, anything for anything: each takes up to four stacks and gives up to four, all at once (either side may be left empty, for a gift). Pick a trade from the list (or **+ New trade** to add another; the list shows how many of the twelve are set) and one of its slots, then click one of your items to put it in (right-click puts in one), and an enchanted book put in what they pay asks for its enchantments: any enchanted book with them, at that level or higher, pays, whatever else it holds (her screens name the enchantments), or switch to **All items** and type to search every item in the game (`water_bucket`, or a whole id such as `minecraft:water_bucket`; Enter takes the first found); set the count with - and + or the mouse wheel. ^ and v move the chosen trade up and down her list; **Hide** keeps a trade as it is but offers it to nobody, until **Show** (no need to set it again). **Share**: who still sees the chosen trade while it is hidden, as a locked gap is shared; click a player to add or take them off. **Her stock** opens her inventory: fill it with what she pays out. **Send**: the players in your dimension; click one to send her. She appears at their side and follows them for 200 seconds, and nothing can hurt her meanwhile. They right-click her for her trade offer, every trade she has in one list to scroll through, and click Trade on the one they want (shift- or right-click to trade as many times as they can pay and she has stock for); what they pay goes into her inventory, and a trade she is out of is crossed out. They can send her home at any time. She can't visit the same player again for 300 seconds; you can send her to yourself whenever you like, to try her trades |
 | Eirin | glistering melon slices | A healer. Every 30 seconds, while her owner is hurt, she heals them 5 health with a red star danmaku. She also walks up to her owner's other hurt dolls and heals them 5 health each. Worn on her owner's head, she gives them Regeneration II, and when they strike another player with a weapon, the blow heals that player by its damage instead of hurting them: no knockback and no fire. |
 | Nitori | with [Kappa Tech](https://playhorizon.dev/mods/kappa_tech): Upgraded Kappa Alloy in the corners and wool on the sides, round a Doll Core | A builder. She builds her owner's Horizonmatica placement wherever she is put down in one, with the right blocks from her one row of storage. In reach she builds in every mode; on patrol she flies up to the rest. She runs on power: she holds a little herself (10,000 FE, a hundred blocks at 100 FE each) and tops it up from a battery (any item that holds FE, a charged Kappa Cell too) in her battery slot, the last cell of her bauble grid, edged green; her screen has a power bar beside it. On patrol she takes the blocks she builds with out of the chest beside her anchor instead of emptying into it, and a Kappa Tech Doll Charger beside her anchor is her home: she stands on it and charges from it. When she is out of power or a block, she tells her owner. |
+
+The London Doll is no longer made. Every London, placed or as an item (carried, worn or stored), becomes a Shanghai Doll, keeping its items, love, level and owner.
 
 Fighting dolls go first for whatever is attacking them, and go for iron golems that turn on you and
 for untamed undead mounts (camel husks, zombie and skeleton horses). A Goliath under half its health hits twice
@@ -77,7 +78,7 @@ dolls come back to you (tick them, then ring from the screen); sneak and ring it
 to pick it up: like a shulker box, its item keeps its inventory, love, experience and void filter (whitelist or blacklist too). A doll on
 your head stays out of your view in first person and keeps its reports to itself, and its baubles
 protect you too (the fire bauble from lava and fire). Dolls are frail: the small ones (Shanghai, the
-Horai, Ooedo, Germany, London, Russia and Moscow) have 14 health, the character dolls 24, the Goliath
+Horai, Ooedo, Germany, Russia and Moscow) have 14 health, the character dolls 24, the Goliath
 60 and the Netherite Goliath 63, before their love levels. When you respawn, the dolls that were following
 you or on your head come back to you.
 
@@ -97,7 +98,6 @@ your back, some dolls help you:
 | Eirin | Regeneration II | Regeneration IV |
 | Aya | Speed II, and two levels more for each other Aya | Speed I |
 | Ooedo | | explosions do you half the harm |
-| London | | ender pearls never hurt you, and the Eyes of Ender you throw never break |
 | Wakasagi | | Dolphin's Grace |
 | Yuuka | | crops within 8 blocks of you grow faster |
 | Alice | | your dolls within 16 blocks of you get Health Boost, Strength, Resistance and Regeneration |

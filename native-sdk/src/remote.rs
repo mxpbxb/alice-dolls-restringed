@@ -577,13 +577,29 @@ pub(crate) fn through_camera() -> bool {
 /// How far behind Nitori the camera sits, in blocks.
 const CAMERA_BACK: f64 = 2.5;
 
-/// Where the camera is, `partial` of the way into this tick: behind and a little above her eyes,
-/// looking where the player looks, so she is seen (and the player too, from where she is).
+/// Whether the player sees from her own eyes (first person, the default) or from behind her
+/// (the game's camera key turns it).
+static FIRST_PERSON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// The doll whose eyes the player sees from, in first person through her camera.
+pub(crate) fn first_person_doll() -> Option<u32> {
+    if !FIRST_PERSON.load(std::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
+    let d = DRIVING.lock().ok()?;
+    d.as_ref().filter(|d| d.view.camera && d.eyes.is_some()).map(|d| d.view.id)
+}
+
+/// Where the camera is, `partial` of the way into this tick: at her eyes in first person, else
+/// behind and a little above them, looking where the player looks, so she is seen.
 pub(crate) fn camera(partial: f64, yaw: f32, pitch: f32) -> Option<[f64; 3]> {
     let d = DRIVING.lock().ok()?;
     let d = d.as_ref().filter(|d| d.view.camera)?;
     let [was, at] = d.eyes?;
     let eye: [f64; 3] = [0, 1, 2].map(|i| was[i] + (at[i] - was[i]) * partial);
+    if FIRST_PERSON.load(std::sync::atomic::Ordering::Relaxed) {
+        return Some(eye);
+    }
     Some(behind(eye, yaw, pitch))
 }
 
@@ -596,15 +612,21 @@ fn behind(eye: [f64; 3], yaw: f32, pitch: f32) -> [f64; 3] {
 /// The camera type the player had before driving through a camera: given back after.
 static VIEW_BEFORE: Mutex<Option<mod_api::CameraType>> = Mutex::new(None);
 
-/// Third person while seeing through Nitori's camera (so the game draws the player's own body),
-/// and back to what it was after.
+/// First person while seeing through Nitori's camera: from her eyes, her arms in view. The
+/// game's camera key turns it to from behind her (where the player's own body is drawn), and
+/// after, the view is given back as it was.
 fn keep_view(host: &mut dyn ClientHost) {
     let want = through_camera();
     let Ok(mut before) = VIEW_BEFORE.lock() else { return };
+    if want && before.is_some() {
+        let first = host.camera_type() == mod_api::CameraType::FirstPerson;
+        FIRST_PERSON.store(first, std::sync::atomic::Ordering::Relaxed);
+    }
     match (want, before.is_some()) {
         (true, false) => {
             *before = Some(host.camera_type());
-            host.set_camera_type(mod_api::CameraType::ThirdPersonBack);
+            host.set_camera_type(mod_api::CameraType::FirstPerson);
+            FIRST_PERSON.store(true, std::sync::atomic::Ordering::Relaxed);
         }
         (false, true) => {
             if let Some(old) = before.take() {

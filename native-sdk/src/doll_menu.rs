@@ -338,6 +338,16 @@ fn bind(
     player.back_mod_menu_slots(host, window, places).is_ok()
 }
 
+/// The class a doll part or bauble is of: two of a class never go on one doll. Each is its own
+/// class but the PE Generators, which are one.
+fn part_class(item: &str) -> &str {
+    if crate::pe::kind(item).is_some() { "pe_generator" } else { item }
+}
+
+fn same_class(a: &str, b: &str) -> bool {
+    part_class(a) == part_class(b)
+}
+
 fn is_nitori(host: &dyn Host, id: u32) -> bool {
     doll_of(host, id).is_some_and(|doll| doll.name == goals::NITORI)
 }
@@ -380,22 +390,23 @@ impl DollInventory {
             return host.max_stack_size(resource.item()).unwrap_or(64);
         }
         if index >= EXTENSIONS {
-            // One of each part, and only on the dolls it goes on.
-            let twice = data.extensions.iter().enumerate().any(|(i, s)| i != index - EXTENSIONS && s.as_ref().is_some_and(|s| s.item == item));
+            // One of each part (and of each class of part), and only on the dolls it goes on.
+            let twice = data.extensions.iter().enumerate().any(|(i, s)| i != index - EXTENSIONS && s.as_ref().is_some_and(|s| same_class(&s.item, &item)));
             let fits = doll_of(host, self.0.id()).is_some_and(|doll| remote::fits(doll.name, &item));
             return u32::from(index < EXTENSIONS + remote::SLOTS && fits && !twice);
         }
         if index >= BAUBLES {
-            // Nitori's first bauble cell is her battery slot: any one item, which she draws power from.
+            // One of each bauble, and one of each class: no two PE Generators, of any kind.
+            let twice = data.baubles.iter().enumerate().any(|(i, s)| i != index - BAUBLES && s.as_ref().is_some_and(|s| same_class(&s.item, &item)));
+            // Nitori's last bauble cell is her battery slot: any one item, which she draws power from.
             if index == BAUBLES + crate::NITORI_BATTERY && is_nitori(host, self.0.id()) {
-                return 1;
+                return u32::from(!twice);
             }
             // And one PE Generator, which powers her flight.
             if crate::pe::kind(&item).is_some() && index < FILLER && is_nitori(host, self.0.id()) {
-                let other = data.baubles.iter().enumerate().any(|(i, s)| i != index - BAUBLES && s.as_ref().is_some_and(|s| crate::pe::kind(&s.item).is_some()));
-                return u32::from(!other);
+                return u32::from(!twice);
             }
-            return u32::from(index < FILLER && goals::is_bauble(&item));
+            return u32::from(index < FILLER && goals::is_bauble(&item) && !twice);
         }
         let total = data.items.len();
         if index >= total {

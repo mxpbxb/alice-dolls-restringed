@@ -284,6 +284,40 @@ static NITORI_SENT: LazyLock<Mutex<HashMap<u128, (u32, u32)>>> = LazyLock::new(D
 /// The client's: her power on the Nitori screen open now.
 static CLIENT_NITORI_FE: Mutex<Option<(u32, u32)>> = Mutex::new(None);
 
+/// The London Doll is no longer made: every London, placed or as an item, becomes a Shanghai Doll,
+/// keeping all it had (its items, favour, level, owner and the rest).
+pub(crate) const LONDON_ITEM: &str = "alice_dolls:london_doll";
+pub(crate) const SHANGHAI_ITEM: &str = "alice_dolls:shanghai_doll";
+
+/// A London item as the Shanghai it now is, its data kept: None for anything else.
+pub(crate) fn as_shanghai(stack: &ItemStack) -> Option<ItemStack> {
+    (stack.item == LONDON_ITEM).then(|| ItemStack { item: SHANGHAI_ITEM.into(), ..stack.clone() })
+}
+
+/// The London items in `player`'s inventory turned into Shanghais, each in its own slot.
+fn londons_to_shanghais(host: &mut dyn ServerHost, player: u128) {
+    use mod_api::{HostTransaction, ItemPlace, ItemResource};
+    for slot in (0..36).chain([-106]) {
+        let place = ItemPlace::PlayerSlot { player, slot };
+        let Some(game) = place.stack(host) else { continue };
+        if game.item().id(host) != LONDON_ITEM {
+            continue;
+        }
+        let Some(new) = ItemStack::from_game(host, &game).as_ref().and_then(as_shanghai) else { continue };
+        let Some(mut one) = Some(new.clone()) else { continue };
+        one.count = 1;
+        let Some(one) = one.to_game(host) else { continue };
+        let count = game.count();
+        let _ = host.transaction(|host, tx| {
+            if place.extract(host, tx, &ItemResource::of(&game), count) == count && place.insert(host, tx, &ItemResource::of(&one), count) == count {
+                Ok(())
+            } else {
+                Err(())
+            }
+        });
+    }
+}
+
 fn doll_named(name: &str) -> Option<&'static Doll> {
     DOLLS.iter().find(|d| d.name == name)
 }
@@ -4385,7 +4419,7 @@ fn spawn_doll(
     taken: &ItemStack,
     setup: impl FnOnce(&mut DollData),
 ) -> Option<u32> {
-    let doll = doll_for_item(&taken.item)?;
+    let doll = doll_for_item(if taken.item == LONDON_ITEM { SHANGHAI_ITEM } else { &taken.item })?;
     let (favour, form_level) = favour_in(taken);
     let items = items_in(taken, slots_at(doll, favour, form_level));
     let id = host.summon(dimension, KIND, at, doll_nbt(doll))?;
@@ -4567,7 +4601,7 @@ impl Mod {
         // A battery in her old battery cell (the first) moves to the new one (the last).
         if data.baubles.len() > NITORI_BATTERY
             && data.baubles[NITORI_BATTERY].is_none()
-            && data.baubles[0].as_ref().is_some_and(|s| !goals::is_bauble(&s.item))
+            && data.baubles[0].as_ref().is_some_and(|s| !goals::is_bauble(&s.item) && pe::kind(&s.item).is_none())
         {
             data.baubles[NITORI_BATTERY] = data.baubles[0].take();
             changed = true;
@@ -5326,8 +5360,19 @@ impl Hooks for Mod {
         if host.playing() && remote::scrolled(event.scroll[1]) { Flow::Cancel } else { Flow::Continue }
     }
 
-    fn render_hand(&self, _: &dyn ClientHost, _: &mut mod_api::RenderHandEvent<'_, '_>) -> Flow {
-        if remote::through_camera() { Flow::Cancel } else { Flow::Continue }
+    /// Through Nitori's camera the player's hands are not theirs: in first person, hers are drawn.
+    fn render_hand(&self, _: &dyn ClientHost, event: &mut mod_api::RenderHandEvent<'_, '_>) -> Flow {
+        if !remote::through_camera() {
+            return Flow::Continue;
+        }
+        if event.render.hand == mod_api::Hand::Main
+            && remote::first_person_doll().is_some()
+            && let Some(doll) = doll_named(goals::NITORI)
+            && let model::Look::Boxes(m) = doll.look
+        {
+            model::draw_first_person_arms(&mut *event.draw, doll.sprite, m, event.render.swing, event.render.equip);
+        }
+        Flow::Cancel
     }
 
     fn block_highlight(&self, _: &dyn ClientHost, _: &mut mod_api::BlockHighlightEvent) -> Flow {
@@ -5749,6 +5794,12 @@ impl Hooks for Mod {
     /// The storage doll on a player's back, opened in their own tick, when their level is in place.
     fn player_tick_post(&self, host: HostSide<'_>, event: &mut mod_api::PlayerTickPostEvent) {
         let HostSide::Server(host) = host else { return };
+        // Londons carried or worn become Shanghais, once a second.
+        if worn::TICKS.load(std::sync::atomic::Ordering::Relaxed) % 20 == 0 {
+            let uuid = event.player.uuid();
+            londons_to_shanghais(host, uuid);
+            worn::londons_to_shanghais(host, uuid);
+        }
         if let Some(id) = worn::player_tick(host, event.player) {
             self.open_inventory(host, event.player.uuid(), id);
         }
@@ -5794,6 +5845,17 @@ impl Hooks for Mod {
     /// Tells the goals each doll's state, and passes on what the dolls said.
     fn entity_tick_post(&self, host: &mut dyn ServerHost, event: &mut EntityTickPostEvent<'_>) {
         doll_menu::tick_ender(host, event.entity);
+        // A placed London becomes a Shanghai: only its name changes, all else it has is kept.
+        if event.kind == KIND
+            && let Some(e) = host.entity(event.entity)
+            && e.name(host).as_deref() == Some(goals::LONDON)
+        {
+            let _ = e.set_custom_name(host, Some(Text::literal(goals::SHANGHAI)));
+            if let (Some(doll), Ok(data)) = (doll_named(goals::SHANGHAI), DOLL.get(host, Holder::Entity(event.entity))) {
+                remember(event.entity, doll, &data);
+                tell_state(event.entity, &data);
+            }
+        }
         // A worn doll's carrier does what waited for it, as a doll does in its tick.
         if event.kind == "minecraft:armor_stand" && worn::stand_tick(host, event.entity) {
             self.run_later(host, event.entity);
@@ -6650,6 +6712,10 @@ impl Hooks for Mod {
             return Flow::Continue;
         }
         if mission_shown(event.entity.id) {
+            return Flow::Cancel;
+        }
+        // Seen from her own eyes: only her arms are drawn, in the hand's place.
+        if remote::first_person_doll() == Some(event.entity.id) {
             return Flow::Cancel;
         }
         // A doll on the head isn't drawn from the eyes it sits over: it would fill the view.

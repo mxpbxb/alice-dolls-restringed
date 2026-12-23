@@ -1891,6 +1891,38 @@ fn draw_box_on(
     drawn
 }
 
+/// How big a doll's arms are drawn in first person: her 8-pixel arm as long as a player's.
+const FIRST_PERSON_ARM: f32 = 1.5;
+
+/// A driven doll's two arms in first person, seen from her eyes: from the bottom corners of the
+/// view, reaching forward. The right one swings as she mines and builds. False when nothing drew.
+pub fn draw_first_person_arms(draw: &mut dyn BlockEntityDrawContext, sprite: &str, model: &Model, swing: f32, equip: f32) -> bool {
+    let mut drawn = false;
+    for (role, side) in [(RightArm, 1.0f32), (LeftArm, -1.0f32)] {
+        let Some(arm) = model.parts.iter().find(|p| p.role == role && !p.child) else { continue };
+        let lift = if side > 0.0 { (swing * std::f32::consts::PI).sin() } else { 0.0 };
+        draw.push();
+        draw.translate([side * 0.4, -0.6 - equip * 0.6 + lift * 0.12, -0.3 - lift * 0.25]);
+        draw.rotate_about([0.0, 1.0, 0.0], side * 12.0, [0.0; 3]);
+        draw.rotate_about([1.0, 0.0, 0.0], 110.0 - lift * 30.0, [0.0; 3]);
+        draw.scale([FIRST_PERSON_ARM; 3]);
+        // The shoulder at the origin, across the arm's middle.
+        let o = arm.b.pivot;
+        let mid = arm.b.offset[0] + arm.b.size[0] / 2.0;
+        let moved = |b: &ModelBox| ModelBox { pivot: [b.pivot[0] - o[0] - mid, 24.0 + b.pivot[1] - o[1], b.pivot[2] - o[2]], ..*b };
+        drawn |= draw_box_on(draw, sprite, &moved(&arm.b), model.tex, 0xFF_FF_FF);
+        for child in model.parts.iter().filter(|c| c.child && c.role == role) {
+            let b = moved(&child.b);
+            draw.push();
+            turn(draw, b.pivot, child.rot);
+            draw_box_on(draw, sprite, &b, model.tex, 0xFF_FF_FF);
+            draw.pop();
+        }
+        draw.pop();
+    }
+    drawn
+}
+
 /// Draws one of the extra dolls for one frame: false when its texture is missing.
 pub fn draw_model(
     host: &dyn Host,
