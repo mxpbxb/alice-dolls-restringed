@@ -88,6 +88,8 @@ Any doll can also be worn as an item in [Curios Horizon](https://github.com/elta
 back slots, where she rides in a case on your back (black, with a glass window she looks out of, and straps over your shoulders, clear of your chest, down to half your body), made smaller to fit. The case shows only while a doll is on your back, and only ever holds one: with two back dolls, the first. From your head or
 your back, some dolls help you:
 
+What a doll gives you stacks with the same effect from anywhere else: Aya's Speed II in a beacon's Speed I is Speed III, and Eirin's Regeneration with a potion's adds up the same way.
+
 | Doll | On your head | On your back |
 |---|---|---|
 | Horai, Diamond Horai, Netherite Horai | Haste I, II, III | the same |

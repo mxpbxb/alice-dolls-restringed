@@ -14,6 +14,7 @@
 //! state and hands it to the goals each tick. Dolls from before 0.43, which were chickens, become
 //! dolls the first time they tick.
 
+mod stacking;
 mod model;
 mod doll_menu;
 pub use doll_menu::inventory_screen;
@@ -1922,12 +1923,10 @@ fn wears_eirin(player: u128) -> bool {
 }
 
 fn add_riding_effect(host: &mut dyn ServerHost, owner: u128, effect: &str, amplifier: i32) {
-    let Some(player) = host.player(owner) else { return };
-    let Some(living) = host.living(player.entity()) else { return };
-    let Some(key) = host.effect_key(effect) else { return };
-    // The mod's own effects show their icon, as nothing else tells of them.
+    // The mod's own effects show their icon, as nothing else tells of them. Each stacks with the
+    // same effect from a beacon, a potion or anything else.
     let icon = effect.starts_with("alice_dolls_native:");
-    living.add_effect(host, &mod_api::ActiveEffect::new(key, 60, amplifier, true, false, icon));
+    stacking::give(host, owner, effect, amplifier, icon);
 }
 
 fn entity_in_level(host: &dyn Host, dimension: &str, id: u32) -> Option<mod_api::EntityRef> {
@@ -5640,6 +5639,7 @@ impl Hooks for Mod {
             return;
         }
         drop_late_calls(host);
+        stacking::server_tick(host);
         remote::server_tick(host);
         let players = host.server_players();
         let placed: Vec<(u128, mod_api::Hand, ItemStack)> = CREATIVE_PLACED.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
@@ -6721,6 +6721,12 @@ impl Hooks for Mod {
         let data = DOLL.get(host, Holder::Entity(id)).unwrap_or_default();
         say(host, id, &data, 1, "That was close!");
         Flow::Cancel
+    }
+
+    /// An effect landing on a player: one a doll gives them stacks with it (`stacking`).
+    fn mob_effect_applicable(&self, host: &mut dyn ServerHost, event: &mut mod_api::MobEffectApplicableEvent) -> Option<mod_api::EffectApplicable> {
+        stacking::landing(host, event.entity, event.effect);
+        None
     }
 
     /// Draws the doll's own model.
