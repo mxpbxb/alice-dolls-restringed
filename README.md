@@ -37,7 +37,7 @@ Each recipe is the item in the top left, wool (Goliath: iron blocks), and a Doll
 | Eirin | glistering melon slices | A healer. Every 30 seconds, while her owner is hurt, she heals them 5 health with a red star danmaku. She also walks up to her owner's other hurt dolls and heals them 5 health each. Worn on her owner's head, she gives them Regeneration II, and when they strike another player with a weapon, the blow heals that player by its damage instead of hurting them: no knockback and no fire. |
 | Nitori | with [Kappa Tech](https://playhorizon.dev/mods/kappa_tech): Upgraded Kappa Alloy in the corners and wool on the sides, round a Doll Core | A builder. She builds her owner's Horizonmatica placement wherever she is put down in one, with the right blocks from her one row of storage. In reach she builds in every mode; on patrol she flies up to the rest. She runs on power: she holds a little herself (10,000 FE, a hundred blocks at 100 FE each) and tops it up from a battery (any item that holds FE, a charged Kappa Cell too) in her battery slot, the last cell of her bauble grid, edged green; her screen has a power bar beside it. On patrol she takes the blocks she builds with out of the chest beside her anchor instead of emptying into it, and a Kappa Tech Doll Charger beside her anchor is her home: she stands on it and charges from it. When she is out of power or a block, she tells her owner. |
 
-The London Doll is no longer made. Every London, placed or as an item (carried, worn or stored), becomes a Shanghai Doll, keeping its items, love, level and owner.
+The London Doll is no longer made. Every London, placed or as an item (carried, worn, dropped, in a chest you open or placed from storage), becomes a Shanghai Doll, keeping its items, love, level and owner.
 
 Fighting dolls go first for whatever is attacking them, and go for iron golems that turn on you and
 for untamed undead mounts (camel husks, zombie and skeleton horses). A Goliath under half its health hits twice
@@ -85,7 +85,7 @@ you or on your head come back to you.
 ### On your head or your back
 
 Any doll can also be worn as an item in [Curios Horizon](https://github.com/eltanschauung/horizon-mods/tree/main/native/curios-horizon)'s
-back slots, where she rides in a case on your back (black, with a glass window she looks out of, and straps round your shoulders), made smaller to fit. Two back dolls share the one case. From your head or
+back slots, where she rides in a case on your back (black, with a glass window she looks out of, and straps over your shoulders, clear of your chest, down to half your body), made smaller to fit. Two back dolls share the one case. From your head or
 your back, some dolls help you:
 
 | Doll | On your head | On your back |

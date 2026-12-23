@@ -294,19 +294,32 @@ pub(crate) fn as_shanghai(stack: &ItemStack) -> Option<ItemStack> {
     (stack.item == LONDON_ITEM).then(|| ItemStack { item: SHANGHAI_ITEM.into(), ..stack.clone() })
 }
 
-/// The London items in `player`'s inventory turned into Shanghais, each in its own slot.
-fn londons_to_shanghais(host: &mut dyn ServerHost, player: u128) {
-    use mod_api::{HostTransaction, ItemPlace, ItemResource};
-    for slot in (0..36).chain([-106]) {
-        let place = ItemPlace::PlayerSlot { player, slot };
-        let Some(game) = place.stack(host) else { continue };
+/// The London items in `player`'s inventory, and in the menu they have open (a chest, a barrel,
+/// a backpack...), turned into Shanghais, each in its own slot.
+fn londons_to_shanghais(host: &mut dyn ServerHost, player: u128, menu: Option<mod_api::MenuRef>) {
+    use mod_api::ItemPlace;
+    let open = menu.map_or(0, |_| host.menu_contents(player).map_or(0, |c| c.len()));
+    let places = (0..36)
+        .chain([-106])
+        .map(|slot| ItemPlace::PlayerSlot { player, slot })
+        .chain(menu.into_iter().flat_map(|menu| (0..open).map(move |slot| ItemPlace::MenuSlot { menu, slot })))
+        .collect::<Vec<_>>();
+    for place in places {
+        london_to_shanghai(host, &place);
+    }
+}
+
+/// The London item at `place`, if one is there, turned into a Shanghai.
+fn london_to_shanghai(host: &mut dyn ServerHost, place: &mod_api::ItemPlace) {
+    use mod_api::{HostTransaction, ItemResource};
+    {
+        let Some(game) = place.stack(host) else { return };
         if game.item().id(host) != LONDON_ITEM {
-            continue;
+            return;
         }
-        let Some(new) = ItemStack::from_game(host, &game).as_ref().and_then(as_shanghai) else { continue };
-        let Some(mut one) = Some(new.clone()) else { continue };
+        let Some(mut one) = ItemStack::from_game(host, &game).as_ref().and_then(as_shanghai) else { return };
         one.count = 1;
-        let Some(one) = one.to_game(host) else { continue };
+        let Some(one) = one.to_game(host) else { return };
         let count = game.count();
         let _ = host.transaction(|host, tx| {
             if place.extract(host, tx, &ItemResource::of(&game), count) == count && place.insert(host, tx, &ItemResource::of(&one), count) == count {
@@ -5797,7 +5810,8 @@ impl Hooks for Mod {
         // Londons carried or worn become Shanghais, once a second.
         if worn::TICKS.load(std::sync::atomic::Ordering::Relaxed) % 20 == 0 {
             let uuid = event.player.uuid();
-            londons_to_shanghais(host, uuid);
+            let menu = event.player.container_menu(host);
+            londons_to_shanghais(host, uuid, menu);
             worn::londons_to_shanghais(host, uuid);
         }
         if let Some(id) = worn::player_tick(host, event.player) {
@@ -5815,6 +5829,10 @@ impl Hooks for Mod {
                 .is_some_and(|tags| tags.iter().any(|tag| tag == doll_menu::STAND_TAG));
         if stale {
             return Flow::Cancel;
+        }
+        // A London dropped on the ground is a Shanghai.
+        if event.kind == "minecraft:item" {
+            london_to_shanghai(host, &mod_api::ItemPlace::ItemEntity { id: event.entity });
         }
         // The eye a London wearer threw drops nothing: they had it back when they threw it.
         let now = worn::TICKS.load(std::sync::atomic::Ordering::Relaxed);

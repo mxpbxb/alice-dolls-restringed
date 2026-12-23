@@ -1784,12 +1784,14 @@ pub const CASE: [([f32; 3], [f32; 3], bool); 12] = [
     ([-3.0, 9.0, 2.0], [4.0, 10.0, 16.0], false),
     ([-3.0, 28.0, 2.0], [4.0, 29.0, 16.0], false),
     ([-3.0, 10.0, 2.0], [4.0, 28.0, 3.0], false),
-    ([-3.0, 27.0, 2.0], [13.0, 28.0, 3.0], false),
-    ([12.0, 10.0, 2.0], [13.0, 28.0, 3.0], false),
-    ([-3.0, 10.0, 2.0], [13.0, 11.0, 3.0], false),
-    ([12.0, 10.0, 15.0], [13.0, 28.0, 16.0], false),
-    ([-3.0, 10.0, 15.0], [13.0, 11.0, 16.0], false),
-    ([-3.0, 27.0, 15.0], [13.0, 28.0, 16.0], false),
+    // The straps: from the top, round the shoulders, reaching clear of the chest and down half
+    // the body.
+    ([-3.0, 27.0, 2.0], [14.0, 28.0, 3.0], false),
+    ([13.0, 19.0, 2.0], [14.0, 28.0, 3.0], false),
+    ([4.0, 19.0, 2.0], [14.0, 20.0, 3.0], false),
+    ([13.0, 19.0, 15.0], [14.0, 28.0, 16.0], false),
+    ([4.0, 19.0, 15.0], [14.0, 20.0, 16.0], false),
+    ([-3.0, 27.0, 15.0], [14.0, 28.0, 16.0], false),
     ([-4.0, 10.0, 3.0], [-3.0, 28.0, 15.0], true),
 ];
 /// Where the case's model meets the wearer: the middle across (z), the height drawn at a body's
@@ -2068,7 +2070,9 @@ mod tests {
             assert!(boxes.iter().all(|((a, b), _)| a[2] < b[2] && a[0] < b[0] && a[1] < b[1]));
             // The case itself behind the back; only the straps come forward.
             let case = boxes.iter().filter(|((a, _), _)| a[2] < -2.0 - 1e-4);
-            assert!(case.clone().count() >= 6 && case.clone().all(|((_, b), _)| b[2] <= -2.0 + 1e-4 || b[2] - (-2.0) <= 8.0 * share + 1e-4));
+            assert!(case.clone().count() >= 6 && case.clone().all(|((_, b), _)| b[2] <= -2.0 + 1e-4 || b[2] - (-2.0) <= 9.0 * share + 1e-4));
+            // Nothing of it goes into the body (8 wide, 4 deep, from 12 to 24 up).
+            assert!(boxes.iter().all(|((a, b), _)| a[0] >= 4.0 - 1e-4 || b[0] <= -4.0 + 1e-4 || a[1] >= 24.0 - 1e-4 || b[1] <= 12.0 + 1e-4 || a[2] >= 2.0 - 1e-4 || b[2] <= -2.0 + 1e-4), "{boxes:?}");
             let outer = boxes.iter().map(|((a, _), _)| a[2]).fold(f32::MAX, f32::min);
             assert!(boxes.iter().filter(|(_, g)| *g).all(|((a, _), _)| a[2] == outer));
             // The doll's room, between the glass and the inner wall, is about a block high.
