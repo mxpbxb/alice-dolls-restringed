@@ -1758,20 +1758,19 @@ pub fn measure(look: &Look) -> Size {
     size
 }
 
-/// The tallest a doll is on a back: a taller one is drawn smaller to fit, and one no taller (the
-/// original's small dolls, ribbon and all) is as big as it is.
-const BACK_FIT: f32 = 1.0;
+/// How big the case on a back is drawn: the model is a block and more tall, so it is made smaller.
+const CASE_SIZE: f32 = 0.7;
+/// The tallest a doll is on a back: the room inside the case (18 of its pixels), a little less. A
+/// taller doll is drawn smaller to fit.
+const BACK_FIT: f32 = 17.0 / 16.0 * CASE_SIZE;
 /// How far a doll reaches behind itself before the rest (wings, long hair) is let into the back.
 const BACK_DEPTH: f32 = 0.22;
 
 /// How big a doll of `size` is drawn on a back, one of `many`.
+/// Two share the one case, each smaller.
 fn back_scale(size: Size, many: usize) -> f32 {
-    (BACK_FIT / size.top.max(0.01)).min(1.0) * case_share(many)
-}
-
-/// How big the case (and the doll in it) is, one of `many` on a back.
-fn case_share(many: usize) -> f32 {
-    if many > 1 { 0.75 } else { 1.0 }
+    let share = if many > 1 { 0.7 } else { 1.0 };
+    (BACK_FIT / size.top.max(0.01)).min(1.0) * share
 }
 
 /// The case a worn doll rides in on a back (the user's Blockbench model, `model.bbmodel`): its
@@ -1851,8 +1850,9 @@ pub fn draw_worn(
     };
     let size = measure(&doll.look);
     let s = back_scale(size, many);
-    let share = case_share(many);
-    let side = if many > 1 { (i as f32 - (many - 1) as f32 / 2.0) * 0.42 } else { 0.0 };
+    let share = CASE_SIZE;
+    // Two dolls stand side by side in the one case.
+    let side = if many > 1 { (i as f32 - (many - 1) as f32 / 2.0) * 6.0 * CASE_SIZE / 16.0 } else { 0.0 };
     draw.push();
     // `AvatarRenderer.scale`: a player's model is drawn a little smaller than life.
     draw.scale([0.9375; 3]);
@@ -1862,7 +1862,10 @@ pub fn draw_worn(
         turn(draw, NO_TURN, [pose.x_rot.to_degrees(), pose.y_rot.to_degrees(), pose.z_rot.to_degrees()]);
     }
     // Her case on the back, and she in it, looking out of its glass.
-    draw_case(draw, side * 16.0, share);
+    // One case, whoever rides in it: drawn with the first.
+    if i == 0 {
+        draw_case(draw, 0.0, share);
+    }
     let inside = -2.0 + (CASE_INSIDE - CASE_MID[0]) * share;
     draw.translate([side, 18.0 / 16.0 - size.top * s / 2.0, inside / 16.0 + (size.back.min(BACK_DEPTH) * s) / 2.0]);
     draw.rotate_about([0.0, 1.0, 0.0], 180.0, NO_TURN);
@@ -2015,7 +2018,7 @@ mod tests {
         let base = measure(&Look::Base);
         // Her head is 14 pixels up, her ribbon a little over it.
         assert!((14.0 / 16.0..1.05).contains(&base.head), "{base:?}");
-        assert_eq!(back_scale(base, 1), 1.0, "{base:?}");
+        assert!(base.top * back_scale(base, 1) <= BACK_FIT + 1e-4, "{base:?}");
         for model in [&MARISA, &AYA, &GOLIATH, &YUKARI, &EIRIN, &NITORI] {
             let size = measure(&Look::Boxes(model));
             assert!(size.top >= size.head && size.head > 0.8, "{size:?}");
@@ -2028,7 +2031,7 @@ mod tests {
 
     #[test]
     fn the_case_rides_behind_the_back_with_its_glass_outermost() {
-        for (side, share) in [(0.0, 1.0), (6.72, 0.75)] {
+        for (side, share) in [(0.0, 1.0), (0.0, CASE_SIZE)] {
             let boxes: Vec<_> = CASE.iter().map(|(f, t, g)| (case_box(*f, *t, side, share), *g)).collect();
             assert!(boxes.iter().all(|((a, b), _)| a[2] < b[2] && a[0] < b[0] && a[1] < b[1]));
             // The case itself behind the back; only the straps come forward.

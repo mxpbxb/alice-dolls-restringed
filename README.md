@@ -84,7 +84,7 @@ you or on your head come back to you.
 ### On your head or your back
 
 Any doll can also be worn as an item in [Curios Horizon](https://github.com/eltanschauung/horizon-mods/tree/main/native/curios-horizon)'s
-back slots, where she rides in a case on your back (black, with a glass window she looks out of, and straps round your shoulders), made smaller to fit if she is too big. From your head or
+back slots, where she rides in a case on your back (black, with a glass window she looks out of, and straps round your shoulders), made smaller to fit. Two back dolls share the one case. From your head or
 your back, some dolls help you:
 
 | Doll | On your head | On your back |
