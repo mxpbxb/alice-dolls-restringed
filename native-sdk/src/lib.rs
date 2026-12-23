@@ -5852,11 +5852,10 @@ impl Hooks for Mod {
     fn render_player_post(&self, host: &dyn ClientHost, event: &mut mod_api::RenderPlayerPostEvent<'_>) {
         let Some(dolls) = CLIENT_WORN.lock().ok().and_then(|w| w.get(event.who.name).cloned()) else { return };
         let body = event.parts.and_then(|p| p.get(mod_api::HumanoidPart::Body)).map(|p| p.pose);
-        let many = dolls.len();
-        for (i, doll) in dolls.into_iter().enumerate() {
-            if let Some(doll) = doll {
-                model::draw_worn(host, event.player, event.draw, doll, body, i, many);
-            }
+        // One case, and one doll in it, ever: the first worn on the back. It shows only while a
+        // doll is worn there.
+        if let Some(doll) = dolls.into_iter().flatten().next() {
+            model::draw_worn(host, event.player, event.draw, doll, body, 0, 1);
         }
     }
 
