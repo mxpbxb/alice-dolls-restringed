@@ -1766,8 +1766,60 @@ const BACK_DEPTH: f32 = 0.22;
 
 /// How big a doll of `size` is drawn on a back, one of `many`.
 fn back_scale(size: Size, many: usize) -> f32 {
-    let share = if many > 1 { 0.75 } else { 1.0 };
-    (BACK_FIT / size.top.max(0.01)).min(1.0) * share
+    (BACK_FIT / size.top.max(0.01)).min(1.0) * case_share(many)
+}
+
+/// How big the case (and the doll in it) is, one of `many` on a back.
+fn case_share(many: usize) -> f32 {
+    if many > 1 { 0.75 } else { 1.0 }
+}
+
+/// The case a worn doll rides in on a back (the user's Blockbench model, `model.bbmodel`): its
+/// boxes in the model's pixels, and whether each is glass. The model's +x goes toward the wearer
+/// (its inner wall, at x 5, lies on their back, and the two frames go forward round their
+/// shoulders as straps), +z across, +y up. All is black concrete but the outer panel, a glass
+/// window the doll looks out of.
+pub const CASE: [([f32; 3], [f32; 3], bool); 12] = [
+    ([4.0, 9.0, 2.0], [5.0, 29.0, 16.0], false),
+    ([-3.0, 10.0, 15.0], [4.0, 28.0, 16.0], false),
+    ([-3.0, 9.0, 2.0], [4.0, 10.0, 16.0], false),
+    ([-3.0, 28.0, 2.0], [4.0, 29.0, 16.0], false),
+    ([-3.0, 10.0, 2.0], [4.0, 28.0, 3.0], false),
+    ([-3.0, 27.0, 2.0], [13.0, 28.0, 3.0], false),
+    ([12.0, 10.0, 2.0], [13.0, 28.0, 3.0], false),
+    ([-3.0, 10.0, 2.0], [13.0, 11.0, 3.0], false),
+    ([12.0, 10.0, 15.0], [13.0, 28.0, 16.0], false),
+    ([-3.0, 10.0, 15.0], [13.0, 11.0, 16.0], false),
+    ([-3.0, 27.0, 15.0], [13.0, 28.0, 16.0], false),
+    ([-4.0, 10.0, 3.0], [-3.0, 28.0, 15.0], true),
+];
+/// Where the case's model meets the wearer: the middle across (z), the height drawn at a body's
+/// middle (y), and its inner wall (x), which lies on the back.
+const CASE_MID: [f32; 3] = [5.0, 19.0, 9.0];
+/// The middle of the room inside, in the model's x, where the doll stands.
+const CASE_INSIDE: f32 = 0.5;
+
+/// A case box in the body's pixels (x across, y up from the feet, z forward; the back is at z -2),
+/// `side` pixels across and `share` its size.
+pub fn case_box(from: [f32; 3], to: [f32; 3], side: f32, share: f32) -> ([f32; 3], [f32; 3]) {
+    let x = |mz: f32| side - (mz - CASE_MID[2]) * share;
+    let y = |my: f32| 18.0 + (my - CASE_MID[1]) * share;
+    let z = |mx: f32| -2.0 + (mx - CASE_MID[0]) * share;
+    ([x(to[2]), y(from[1]), z(from[0])], [x(from[2]), y(to[1]), z(to[0])])
+}
+
+/// The case drawn under `draw`'s body pose.
+fn draw_case(draw: &mut dyn BlockEntityDrawContext, side: f32, share: f32) {
+    for (from, to, glass) in CASE {
+        let (a, b) = case_box(from, to, side, share);
+        let sprite = if glass { "minecraft:block/glass" } else { "minecraft:block/black_concrete" };
+        let face = |w: f32, h: f32| {
+            let uv = if glass { [0.0, 0.0, 16.0, 16.0] } else { [0.0, 0.0, w.clamp(0.5, 16.0), h.clamp(0.5, 16.0)] };
+            Some(mod_api::CubeFace::new(sprite).with_uv(uv))
+        };
+        let (dx, dy, dz) = (b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+        draw.cube(a, b, [face(dx, dz), face(dx, dz), face(dx, dy), face(dx, dy), face(dz, dy), face(dz, dy)], 0xFF_FFFF);
+    }
 }
 
 /// Draws a worn doll on a player's back, facing out behind them, the `i`th of `many`: `draw` at the
@@ -1799,6 +1851,7 @@ pub fn draw_worn(
     };
     let size = measure(&doll.look);
     let s = back_scale(size, many);
+    let share = case_share(many);
     let side = if many > 1 { (i as f32 - (many - 1) as f32 / 2.0) * 0.42 } else { 0.0 };
     draw.push();
     // `AvatarRenderer.scale`: a player's model is drawn a little smaller than life.
@@ -1808,8 +1861,10 @@ pub fn draw_worn(
         // The body turns about its own top, 24 pixels up.
         turn(draw, NO_TURN, [pose.x_rot.to_degrees(), pose.y_rot.to_degrees(), pose.z_rot.to_degrees()]);
     }
-    // The middle of the body is 18 pixels up and its back 2 behind; a chestplate stands a pixel off it.
-    draw.translate([side, 18.0 / 16.0 - size.top * s / 2.0, -3.0 / 16.0 - size.back.min(BACK_DEPTH) * s]);
+    // Her case on the back, and she in it, looking out of its glass.
+    draw_case(draw, side * 16.0, share);
+    let inside = -2.0 + (CASE_INSIDE - CASE_MID[0]) * share;
+    draw.translate([side, 18.0 / 16.0 - size.top * s / 2.0, inside / 16.0 + (size.back.min(BACK_DEPTH) * s) / 2.0]);
     draw.rotate_about([0.0, 1.0, 0.0], 180.0, NO_TURN);
     draw.scale([s; 3]);
     match doll.look {
@@ -1969,6 +2024,22 @@ mod tests {
         }
         // Goliath's head is 44 pixels up.
         assert!(measure(&Look::Boxes(&GOLIATH)).head >= 44.0 / 16.0);
+    }
+
+    #[test]
+    fn the_case_rides_behind_the_back_with_its_glass_outermost() {
+        for (side, share) in [(0.0, 1.0), (6.72, 0.75)] {
+            let boxes: Vec<_> = CASE.iter().map(|(f, t, g)| (case_box(*f, *t, side, share), *g)).collect();
+            assert!(boxes.iter().all(|((a, b), _)| a[2] < b[2] && a[0] < b[0] && a[1] < b[1]));
+            // The case itself behind the back; only the straps come forward.
+            let case = boxes.iter().filter(|((a, _), _)| a[2] < -2.0 - 1e-4);
+            assert!(case.clone().count() >= 6 && case.clone().all(|((_, b), _)| b[2] <= -2.0 + 1e-4 || b[2] - (-2.0) <= 8.0 * share + 1e-4));
+            let outer = boxes.iter().map(|((a, _), _)| a[2]).fold(f32::MAX, f32::min);
+            assert!(boxes.iter().filter(|(_, g)| *g).all(|((a, _), _)| a[2] == outer));
+            // The doll's room, between the glass and the inner wall, is about a block high.
+            let glass = boxes.iter().find(|(_, g)| *g).unwrap().0;
+            assert!((glass.1[1] - glass.0[1] - 18.0 * share).abs() < 1e-4);
+        }
     }
 
     #[test]
