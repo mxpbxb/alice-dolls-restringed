@@ -2384,7 +2384,6 @@ fn flight_tick(host: &mut dyn ServerHost, tick: u64) {
         }
     }
     boost_tick(host, tick);
-    send_glide(host);
     if tick % 20 == 0 {
         crate::tend_flight::ASSAULTING.lock().ok().map(|mut a| a.retain(|_, t| tick.saturating_sub(*t) <= 40));
     }
@@ -2459,7 +2458,7 @@ pub(crate) fn draw_player(host: &dyn mod_api::ClientHost, mob: &mod_api::MobRend
     {
         held[0] = Some(mod_api::ItemStack::of(key));
     }
-    let glide = flying(mob.id).then_some(top * 0.5);
+    let glide: Option<f32> = None;
     draw_at(mob, draw, PLAYER_TALL * WORN_SCALE as f32 / top, &m::PIVOTS, &m::QUADS, GOLIATH_SPRITE, held, m::HANDS, stance, glide)
 }
 
