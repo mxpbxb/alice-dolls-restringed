@@ -179,7 +179,7 @@ fn buttons(host: &dyn ServerHost, id: u32, data: &DollData) -> Vec<Option<ItemSt
     if crate::wears_pacifier(data) && !earlier.is_empty() {
         let shown = crate::pacified_form(name, data).unwrap_or(name);
         let icon = crate::doll_named(shown).map_or(crate::ANCHOR, |d| d.item);
-        row[FORM] = named(icon, &format!("Pacifier: looks like {shown} (click: next form)"));
+        row[FORM] = named(icon, &format!("Age Regression Bauble: looks like {shown} (click: next form)"));
     }
     row[PICK_UP] = named(doll.map_or(crate::ANCHOR, |d| d.item), &format!("Pick up {name}"));
     row[DEPOSIT] = if data.no_deposit {
