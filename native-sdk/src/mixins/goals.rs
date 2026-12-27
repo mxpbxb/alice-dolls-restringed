@@ -17,7 +17,24 @@ fn kind_of(m: &Mob) -> Option<Kind> {
     if !doll_type(m) {
         return None;
     }
-    match m.custom_name.as_deref()? {
+    kind_named(m.custom_name.as_deref()?)
+}
+
+/// The name a doll works as: the earlier form her Pacifier gives her, or her own.
+fn acting_name(m: &Mob) -> Option<&str> {
+    acts_as(m.id).or(m.custom_name.as_deref())
+}
+
+/// The kind whose jobs she does.
+fn job_kind(m: &Mob) -> Option<Kind> {
+    if !doll_type(m) {
+        return None;
+    }
+    kind_named(acting_name(m)?)
+}
+
+fn kind_named(name: &str) -> Option<Kind> {
+    match name {
         SHANGHAI => Some(Kind::Shanghai),
         HORAI | DIAMOND_HORAI | NETHERITE_HORAI => Some(Kind::Horai),
         OOEDO => Some(Kind::Ooedo),
@@ -32,7 +49,8 @@ fn kind_of(m: &Mob) -> Option<Kind> {
         GOLIATH => Some(Kind::Goliath),
         NETHERITE_GOLIATH => Some(Kind::NetheriteGoliath),
         YUUKA => Some(Kind::Yuuka),
-        YUKARI => Some(Kind::Yukari),
+        // Satori follows and leaves mobs alone, as Yukari does.
+        YUKARI | SATORI => Some(Kind::Yukari),
         PATCHOULI => Some(Kind::Patchouli),
         ALICE => Some(Kind::Alice),
         JOON => Some(Kind::Joon),
@@ -147,9 +165,7 @@ pub fn ensure(m: &mut Mob, w: &MobWorld) {
         Species::Sheep => tick_sheep(m),
         Species::Creeper | Species::Enderman | Species::ZombifiedPiglin | Species::Piglin => {}
         _ => {
-            if m.category() == "monster" && !m.ai.targets.has("TargetGoliath") {
-                m.ai.targets.add(4, TargetGoliath::default());
-            }
+            let _ = TargetGoliath::default;
         }
     }
 }
@@ -306,7 +322,8 @@ fn tick_doll(m: &mut Mob, w: &MobWorld) {
     // Silent stops the hurt, death and step sounds; the doll-voice hook stops the rest.
     m.silent = true;
     // A doll falls slowly, flapping its skirt (the chicken's `aiStep`), and takes no fall damage.
-    if !m.on_ground && m.velocity.y < 0.0 && !m.no_gravity {
+    // Driven, it drops straight unless steered (`Driven`).
+    if !m.on_ground && m.velocity.y < 0.0 && !m.no_gravity && !driven(m.id) {
         m.velocity.y *= 0.6;
     }
     m.fall_distance = 0.0;
@@ -340,7 +357,7 @@ fn tick_doll(m: &mut Mob, w: &MobWorld) {
         SNEAKING.store(p.sneaking, Ordering::Relaxed);
     }
     // The Netherite Horai is a third quicker than the others.
-    if horai_tier(m) == 2 {
+    if horai_speed_tier(m) == 2 {
         m.attrs.speed *= 1.3;
     }
     let Some(state) = state(m.id) else { return };
@@ -389,6 +406,11 @@ fn tick_doll(m: &mut Mob, w: &MobWorld) {
             g.insert(m.id);
         }
     }
+    if fights(kind) && m.alive()
+        && let Ok(mut f) = FIGHTER_IDS.lock()
+    {
+        f.insert(m.id);
+    }
     if kind == Kind::Alice
         && let Ok(mut i) = IDLE.lock()
     {
@@ -408,7 +430,7 @@ fn tick_doll(m: &mut Mob, w: &MobWorld) {
     }
     // Its jobs are set once for each form: a doll that evolves (a Diamond Horai into a Netherite
     // one, a Goliath into a Netherite one) gets its new form's jobs, the quarry among them.
-    let form = m.custom_name.clone().unwrap_or_default();
+    let form = acting_name(m).unwrap_or_default().to_owned();
     if m.ai.goals.has("DollFollow") && GOALS_FORM.lock().is_ok_and(|f| f.get(&m.id) == Some(&form)) {
         return;
     }
@@ -416,6 +438,7 @@ fn tick_doll(m: &mut Mob, w: &MobWorld) {
         f.insert(m.id, form);
     }
     let tier = horai_tier(m);
+    let kind = job_kind(m).unwrap_or(kind);
     let ai = &mut m.ai;
     ai.goals.clear();
     ai.targets.clear();
@@ -490,7 +513,9 @@ fn tick_doll(m: &mut Mob, w: &MobWorld) {
             ai.goals.add(1, Snipe::default());
         }
         // Alice does nothing yet but go where her mode has her.
-        Kind::Alice => {}
+        Kind::Alice => {
+            ai.goals.add(1, TendChase::default());
+        }
         // Joon follows whoever she is with (her owner, or the player she is visiting) and trades.
         Kind::Joon => {}
         // Eirin heals her owner and their other dolls.
@@ -500,9 +525,10 @@ fn tick_doll(m: &mut Mob, w: &MobWorld) {
         // Nitori builds her owner's Horizonmatica placement round her.
         Kind::Nitori => {
             ai.goals.add(1, Builder::default());
-            ai.goals.add(-10, Driven);
         }
     }
+    // Any doll can be driven by remote.
+    ai.goals.add(-10, Driven);
     let idle = kind == Kind::Alice;
     // Alice, Yukari and Joon attack nothing at all (nor pick anything up).
     let peaceful = idle || kind == Kind::Yukari || kind == Kind::Joon;
@@ -864,7 +890,12 @@ fn player_foe_among(m: &Mob, w: &MobWorld, foes: Vec<Foe>) -> Option<(u128, Owne
 
 /// Whether a doll in mode `m` fights at all: on patrol, following, or riding.
 fn fighting_mode(m: &Mob) -> bool {
-    in_mode(m, PATROL) || in_mode(m, FOLLOW) || in_mode(m, RIDE)
+    on_patrol(m) || in_mode(m, FOLLOW) || in_mode(m, RIDE)
+}
+
+/// On patrol, or set hostile: then it goes for every enemy about it, whatever its mode.
+fn on_patrol(m: &Mob) -> bool {
+    in_mode(m, PATROL) || (state(m.id).is_some_and(|s| s.enabled) && is_hostile(m.id))
 }
 
 /// `EntityDollAIAttackEnemy`, made steadier: on patrol, every hostile mob around it; following,
@@ -899,9 +930,16 @@ fn enemy(s: &Seen) -> bool {
 
 /// What no doll ever shoots or strikes: any doll (known to this side or not: one far off, or whose
 /// first tick hasn't said whose it is yet, is a doll by its type), a tamed or owned animal, and a
-/// mount such as a broom.
+/// mount such as a broom. An undead mount (a camel husk, a zombie or skeleton horse) spawns tame
+/// under its rider: only one a player owns is spared.
 fn off_limits(s: &Seen) -> bool {
-    is_doll(s.id) || s.kind.id == DOLL_TYPE || s.tame || s.owner.is_some() || MOUNTS.lock().is_ok_and(|m| m.contains(&s.id))
+    let tame = s.tame && !undead_mount(s.species);
+    is_doll(s.id) || s.kind.id == DOLL_TYPE || tame || s.owner.is_some() || MOUNTS.lock().is_ok_and(|m| m.contains(&s.id))
+}
+
+/// The undead mounts, which spawn tame (saddled under their riders) with no owner.
+fn undead_mount(species: Species) -> bool {
+    matches!(species, Species::CamelHusk | Species::ZombieHorse | Species::SkeletonHorse | Species::ZombieNautilus)
 }
 
 /// An iron golem that has turned on the player: fighting dolls go for it like any hostile mob.
@@ -941,21 +979,29 @@ impl Goal for DollAttack {
         }
         self.last_scan = cx.w.game_time;
         if self.defend_only {
-            if !fighting_mode(m) {
-                return false;
-            }
             let foes = distress_foes(m);
             if foes.is_empty() {
+                if fighter_near(m, cx) {
+                    return false;
+                }
+                self.player = None;
+                self.target = nearest(m, cx, |s| after_owner(m, cx, s));
+                return self.target.is_some();
+            }
+            if !fighting_mode(m) {
                 return false;
             }
             self.target = nearest(m, cx, |s| foes.contains(&Foe::Mob(s.id)));
             self.player = if self.target.is_none() { player_foe_among(m, cx.w, foes).map(|(p, _)| p) } else { None };
             return self.target.is_some() || self.player.is_some();
         }
-        // Whatever is attacking it comes first.
-        self.target = if let Some(a) = fighting_mode(m).then(|| my_attacker(m, cx)).flatten() {
+        // What is after its owner comes first, then what is after it or its owner's other dolls.
+        let first = fighting_mode(m)
+            .then(|| nearest(m, cx, |s| after_owner(m, cx, s)).or_else(|| nearest(m, cx, |s| after_our_dolls(m, s))))
+            .flatten();
+        self.target = if let Some(a) = first {
             Some(a)
-        } else if in_mode(m, PATROL) {
+        } else if on_patrol(m) {
             nearest(m, cx, |s| enemy(s) || fights_back(m, s))
         } else if in_mode(m, FOLLOW) || in_mode(m, RIDE) {
             nearest(m, cx, |s| {
@@ -968,7 +1014,8 @@ impl Goal for DollAttack {
         self.target.is_some() || self.player.is_some()
     }
     fn can_continue(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
-        if !self.defend_only && fighting_mode(m) && attacker_elsewhere(m, cx, self.target) {
+        let guarding = self.target.and_then(|t| cx.w.seen(t)).is_some_and(|s| after_owner(m, cx, s));
+        if !self.defend_only && fighting_mode(m) && !guarding && attacker_elsewhere(m, cx, self.target) {
             return false;
         }
         if let Some(p) = self.player {
@@ -976,8 +1023,8 @@ impl Goal for DollAttack {
         }
         let Some(s) = self.target.and_then(|id| cx.w.seen(id)) else { return false };
         let keep = if self.defend_only {
-            fighting_mode(m) && distress_foes(m).contains(&Foe::Mob(s.id))
-        } else if in_mode(m, PATROL) {
+            (fighting_mode(m) && distress_foes(m).contains(&Foe::Mob(s.id))) || (after_owner(m, cx, s) && !fighter_near(m, cx))
+        } else if on_patrol(m) {
             true
         } else if in_mode(m, FOLLOW) || in_mode(m, RIDE) {
             // A following doll does not chase off: it lets go of anything that leaves its owner,
@@ -1543,7 +1590,7 @@ impl Goal for MineOre {
     }
     fn start(&mut self, m: &mut Mob, cx: &mut Cx) {
         let hardness = hardness_at(cx.w, self.mine);
-        self.counter = quicker(dig_ticks(horai_tier(m), hardness), boost(m.id));
+        self.counter = quicker(dig_ticks(horai_speed_tier(m), hardness), boost(m.id));
         self.total = self.counter.max(1);
         // On its owner's head it digs from where it sits, within reach of the head.
         if !in_mode(m, RIDE) {
@@ -1606,11 +1653,11 @@ impl Goal for Explode {
         goals::MOVE | goals::LOOK
     }
     fn can_use(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
-        if !in_mode(m, PATROL) || cx.w.game_time - self.last_scan < 20 || cx.w.game_time < self.rest_until {
+        if !on_patrol(m) || cx.w.game_time - self.last_scan < 20 || cx.w.game_time < self.rest_until {
             return false;
         }
         self.last_scan = cx.w.game_time;
-        self.target = nearest(m, cx, |s| patrol_target(s) && !is_doll(s.id));
+        self.target = nearest(m, cx, |s| (patrol_target(s) || (is_hostile(m.id) && fights_back(m, s))) && !off_limits(s));
         match self.target.and_then(|id| cx.w.seen(id)) {
             Some(s) => say(m.id, 1, format!("{:?}({})", s.species, s.id)),
             None => say(m.id, 2, "No target"),
@@ -1618,7 +1665,7 @@ impl Goal for Explode {
         self.target.is_some()
     }
     fn can_continue(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
-        in_mode(m, PATROL) && self.target.and_then(|id| cx.w.seen(id)).is_some_and(|s| s.alive)
+        on_patrol(m) && self.target.and_then(|id| cx.w.seen(id)).is_some_and(|s| s.alive)
     }
     fn start(&mut self, _: &mut Mob, _: &mut Cx) {
         self.fuse = 0;
@@ -1651,6 +1698,7 @@ impl Goal for Explode {
         if self.fuse >= FUSE {
             cx.events.push(MobEvent::Explode(me, blast(m.id, EXPLODE_STRENGTH), m.species(), false));
             blasted(m.id);
+            ooedo_blew(m.id);
             self.fuse = 0;
             self.target = None;
             self.rest_until = cx.w.game_time + BLAST_REST;
@@ -2118,7 +2166,7 @@ impl Danmaku {
     }
     fn allowed(&self, m: &Mob) -> bool {
         match self.shot {
-            Shot::Beam => in_mode(m, PATROL) || in_mode(m, FOLLOW) || in_mode(m, RIDE),
+            Shot::Beam => on_patrol(m) || in_mode(m, FOLLOW) || in_mode(m, RIDE),
             Shot::Amulet => state(m.id).is_some_and(|s| s.enabled && s.mode != SECRET && s.mode != SECRET_ALL),
         }
     }
@@ -2242,8 +2290,8 @@ impl Goal for Danmaku {
         }
         self.last_scan = cx.w.game_time;
         let (from, times) = (here(m), strength(m.id));
-        // Whatever is attacking it comes first.
-        self.target = my_attacker(m, cx).or_else(|| {
+        // What is after its owner comes first, then what is after it or its owner's other dolls.
+        self.target = nearest(m, cx, |s| after_owner(m, cx, s)).or_else(|| nearest(m, cx, |s| after_our_dolls(m, s))).or_else(|| {
             cx.w.others
                 .iter()
                 .filter(|s| s.id != m.id && noticed_at(from, s, times) && Self::wanted(m, cx, s))
@@ -2917,10 +2965,13 @@ impl Goal for GoliathAttack {
             return false;
         }
         self.last_scan = cx.w.game_time;
-        // Whatever is attacking it comes first.
-        self.target = if let Some(a) = fighting_mode(m).then(|| my_attacker(m, cx)).flatten() {
+        // What is after its owner comes first, then what is after it or its owner's other dolls.
+        let first = fighting_mode(m)
+            .then(|| nearest(m, cx, |s| after_owner(m, cx, s)).or_else(|| nearest(m, cx, |s| after_our_dolls(m, s))))
+            .flatten();
+        self.target = if let Some(a) = first {
             Some(a)
-        } else if in_mode(m, PATROL) {
+        } else if on_patrol(m) {
             nearest(m, cx, |s| enemy(s) || fights_back(m, s))
         } else if in_mode(m, FOLLOW) || in_mode(m, RIDE) {
             nearest(m, cx, |s| {
@@ -3398,7 +3449,16 @@ impl Goal for Farmer {
 
 /// 0 the Horai doll, 1 the Diamond Horai, 2 the Netherite Horai.
 fn horai_tier(m: &Mob) -> u8 {
-    match m.custom_name.as_deref() {
+    tier_named(acting_name(m))
+}
+
+/// Her own tier, for how fast she digs and walks: the Pacifier keeps it.
+fn horai_speed_tier(m: &Mob) -> u8 {
+    tier_named(m.custom_name.as_deref())
+}
+
+fn tier_named(name: Option<&str>) -> u8 {
+    match name {
         Some(DIAMOND_HORAI) => 1,
         Some(NETHERITE_HORAI) => 2,
         _ => 0,
@@ -3609,7 +3669,7 @@ impl Goal for StripMine {
         while !self.queue.is_empty() {
             let p = self.queue.remove(0);
             if can_quarry(cx.w, p) {
-                self.dig.begin(cx.w, horai_tier(m), p, boost(m.id));
+                self.dig.begin(cx.w, horai_speed_tier(m), p, boost(m.id));
                 return;
             }
         }
@@ -4881,6 +4941,7 @@ impl Goal for Detonate {
         if self.fuse >= PUNCH_FUSE {
             cx.events.push(MobEvent::Explode(here(m), blast(m.id, EXPLODE_STRENGTH), m.species(), false));
             blasted(m.id);
+            ooedo_blew(m.id);
         }
     }
     fn box_clone(&self) -> Box<dyn Goal> {
@@ -4921,6 +4982,9 @@ impl Goal for Mission {
 
 // ---- Nitori ----
 
+/// How fast a driven doll falls while a direction key is held.
+const DRIVEN_SLOW_FALL: f64 = -0.1;
+
 /// Under her owner's Remote Controller: she walks, jumps and looks as their keys and mouse say, and
 /// does nothing of her own.
 #[derive(Clone, Debug)]
@@ -4942,15 +5006,18 @@ impl Goal for Driven {
         m.yaw = drive.yaw;
         m.head_yaw = drive.yaw;
         m.head_pitch = drive.pitch;
+        let extra = take_catch_up(m.id);
         if drive.fly {
             let [x, y, z] = drive_move(&drive);
             m.no_gravity = true;
             m.fall_distance = 0.0;
-            m.velocity = horizon_core::geometry::Vec3::new(x, y, z);
+            m.velocity = horizon_core::geometry::Vec3::new(x + extra[0], y + extra[1], z + extra[2]);
             return;
         }
         m.no_gravity = false;
         let [x, z] = drive_push(&drive);
+        let steering = x != 0.0 || z != 0.0;
+        let (x, z) = (x + extra[0], z + extra[2]);
         let moving = x != 0.0 || z != 0.0;
         m.velocity.x = x;
         m.velocity.z = z;
@@ -4958,6 +5025,10 @@ impl Goal for Driven {
             m.velocity.y = if drive.jump { 0.15 } else { m.velocity.y.max(-0.08) };
         } else if m.on_ground && (drive.jump || (moving && m.horizontal_collision)) {
             m.velocity.y = 0.42;
+        } else if !m.on_ground && steering && m.velocity.y < DRIVEN_SLOW_FALL {
+            // Steered in the air: she drifts down slowly; let go, and she drops.
+            m.velocity.y = DRIVEN_SLOW_FALL;
+            m.fall_distance = 0.0;
         }
     }
     fn box_clone(&self) -> Box<dyn Goal> {
@@ -5205,4 +5276,67 @@ impl Goal for Builder {
     fn name(&self) -> &'static str {
         "NitoriBuilder"
     }
+}
+
+#[derive(Clone, Debug, Default)]
+struct TendChase {
+    target: Option<u32>,
+    last_path: i64,
+}
+
+impl Goal for TendChase {
+    fn flags(&self) -> u8 {
+        goals::MOVE | goals::LOOK
+    }
+    fn can_use(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
+        self.target = tend_foe(m.id).filter(|id| cx.w.seen(*id).is_some_and(|s| s.alive));
+        self.target.is_some()
+    }
+    fn can_continue(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
+        self.can_use(m, cx)
+    }
+    fn stop(&mut self, m: &mut Mob, _: &mut Cx) {
+        self.target = None;
+        m.nav_stop();
+    }
+    fn every_tick(&self) -> bool {
+        true
+    }
+    fn tick(&mut self, m: &mut Mob, cx: &mut Cx) {
+        let Some(id) = self.target else { return };
+        let Some((at, eye)) = cx.w.seen(id).map(|s| (pos(s), s.eye_y)) else { return };
+        m.look_at([at[0], eye, at[2]]);
+        if cx.w.game_time - self.last_path >= PATH_EVERY {
+            self.last_path = cx.w.game_time;
+            m.nav_move_to_entity(cx.w, at, 0, 1.0);
+        }
+    }
+    fn box_clone(&self) -> Box<dyn Goal> {
+        Box::new(self.clone())
+    }
+    fn name(&self) -> &'static str {
+        "TendChase"
+    }
+}
+
+fn after_owner(m: &Mob, cx: &Cx, s: &Seen) -> bool {
+    let owner = state(m.id).map_or(0, |t| t.owner);
+    s.alive
+        && !is_doll(s.id)
+        && ((matches!(s.target, Some(Who::Player)) && near_owner(m, cx, s))
+            || (owner != 0
+                && OWNER_GRUDGES
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.get(&owner).copied())
+                    .is_some_and(|(f, t)| f == Foe::Mob(s.id) && t.elapsed() < GRUDGE)))
+}
+
+fn after_our_dolls(m: &Mob, s: &Seen) -> bool {
+    s.alive && !is_doll(s.id) && (attacking_me(m, s) || matches!(s.target, Some(Who::Mob(d)) if d != m.id && same_owner(m.id, d)))
+}
+
+fn fighter_near(m: &Mob, cx: &Cx) -> bool {
+    let Ok(f) = FIGHTER_IDS.lock() else { return false };
+    cx.w.others.iter().any(|s| s.alive && s.id != m.id && f.contains(&s.id) && same_owner(m.id, s.id) && distance_sqr(m, pos(s)) <= 256.0)
 }

@@ -40,7 +40,7 @@ pub(crate) fn forget_buttons(doll: u32) {
     PANEL_ROWS.lock().ok().map(|mut p| p.remove(&doll));
 }
 
-/// A doll's menu: two rows of buttons, its bauble grid (Joon has none) and its row of chips.
+/// A doll's menu: two rows of buttons, its bauble grid and its row of chips.
 pub(crate) fn open_panel(host: &mut dyn ServerHost, uuid: u128, id: u32, title: Text, joon: bool) -> Option<i32> {
     let player = host.player(uuid)?;
     let doll = host.entity(id)?;
@@ -348,6 +348,10 @@ fn same_class(a: &str, b: &str) -> bool {
     part_class(a) == part_class(b)
 }
 
+fn is_ooedo(host: &dyn Host, id: u32) -> bool {
+    doll_of(host, id).is_some_and(|doll| doll.name == goals::OOEDO)
+}
+
 fn is_nitori(host: &dyn Host, id: u32) -> bool {
     doll_of(host, id).is_some_and(|doll| doll.name == goals::NITORI)
 }
@@ -399,7 +403,7 @@ impl DollInventory {
             // One of each bauble, and one of each class: no two PE Generators, of any kind.
             let twice = data.baubles.iter().enumerate().any(|(i, s)| i != index - BAUBLES && s.as_ref().is_some_and(|s| same_class(&s.item, &item)));
             // Nitori's last bauble cell is her battery slot: any one item, which she draws power from.
-            if index == BAUBLES + crate::NITORI_BATTERY && is_nitori(host, self.0.id()) {
+            if index == BAUBLES + crate::NITORI_BATTERY && (is_nitori(host, self.0.id()) || is_ooedo(host, self.0.id())) {
                 return u32::from(!twice);
             }
             // And one PE Generator, which powers her flight.
@@ -409,7 +413,7 @@ impl DollInventory {
             return u32::from(index < FILLER && goals::is_bauble(&item) && !twice);
         }
         let total = data.items.len();
-        if index >= total {
+        if index >= total || (data.phantom && index == 0) {
             return 0;
         }
         // Joon wears nothing: all her slots are storage.
@@ -496,6 +500,9 @@ impl ResourceHandler<ItemResource> for DollInventory {
     ) -> u32 {
         if host.transaction_depth(tx).is_none() { return 0; }
         let Ok(mut data) = DOLL.get(host, self.holder()) else { return 0 };
+        if !self.1 && data.phantom && index == 0 {
+            return 0;
+        }
         let Some(candidate) = DollStack::from_game(host, resource.as_stack()) else { return 0 };
         let Some(slot) = Self::slot(&mut data, index) else { return 0 };
         let Some(stack) = slot.as_mut().filter(|stack| same_kind(stack, &candidate)) else { return 0 };
@@ -580,7 +587,7 @@ pub(crate) fn big_click(
         let mut left = have;
         let mut plan: Vec<(usize, u32)> = Vec::new();
         for merge in [true, false] {
-            for d in (0..total).filter(|&d| plain_slot(total, d)) {
+            for d in (0..total).filter(|&d| plain_slot(total, d) && !(data.phantom && d == 0)) {
                 let count = match &data.items[d] {
                     Some(here) if merge && same_kind(here, &moving) => here.count,
                     None if !merge => 0,
@@ -606,7 +613,7 @@ pub(crate) fn big_click(
         return crate::worn::save(host, holder, data);
     }
     let d = offset + slot;
-    if slot >= view || !plain_slot(total, d) {
+    if slot >= view || !plain_slot(total, d) || (data.phantom && d == 0) {
         return false;
     }
     let here = data.items[d].clone();

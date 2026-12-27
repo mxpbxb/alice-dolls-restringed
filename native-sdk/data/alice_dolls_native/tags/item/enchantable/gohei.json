@@ -1,0 +1,9 @@
+{
+  "replace": false,
+  "values": [
+    { "id": "thkaguyamod:hakurei_gohei", "required": false },
+    { "id": "thkaguyamod:miko_stick", "required": false },
+    { "id": "thkaguyamod:maid_gohei", "required": false },
+    { "id": "lunatic:miko_stick", "required": false }
+  ]
+}

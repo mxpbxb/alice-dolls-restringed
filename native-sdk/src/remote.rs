@@ -1,16 +1,17 @@
-//! The Remote Controller: a doll's owner drives her with it. A Receiver in her extension row answers
-//! it, and with a Camera Extension beside it they watch from just behind her. The parts and the Controller
-//! are Kappa Tech's; only Nitori takes them for now. She walks, jumps, and a little at a time mines
-//! what an iron pickaxe would (for her own power) and builds from her own row (free).
+//! The Remote Controller: a doll's owner drives her with it, as if playing a second player. A
+//! Receiver in her extension row answers it, and with a Camera Extension beside it they see from her
+//! eyes. The parts and the Controller are Kappa Tech's; only Nitori takes them for now. She walks,
+//! sprints, crouches, jumps and flies on the player's own keys, and builds from her row, its slots
+//! picked with the number keys or the wheel, shown as her hotbar with her FE and PE where a player's
+//! health and food are. She builds only: she mines nothing. Tab lets her go.
 use std::collections::{HashMap, VecDeque};
 use std::sync::{LazyLock, Mutex};
 
 use mod_api::{BlockFace, ClientHost, ClipBlock, ClipFluid, Holder, Host, HostBlockStates, LevelRef, ServerHost, Text};
 
 use crate::net::{self, Remote, RemoteInput};
-use crate::players::max_stack_size;
 use crate::stacks::DollStack;
-use crate::{DOLL, doll_of, drop_stacks, goals, known, same_kind, send_doll_packet};
+use crate::{DOLL, doll_of, goals, known, same_kind, send_doll_packet};
 
 /// A doll's extension slots: one row.
 pub(crate) const SLOTS: usize = 9;
@@ -20,18 +21,16 @@ pub(crate) const CAMERA: &str = "kappa_tech:camera_extension";
 
 /// How far from her driver she hears the Controller.
 const RANGE: f64 = 64.0;
-/// How far from her eyes she mines and builds.
+/// How far from her eyes she builds, as a player reaches.
 const REACH: f64 = 4.5;
-/// The hardest block she mines: ores and stone, no obsidian.
-const HARDEST: f32 = 5.0;
-/// How fast she mines: half an iron pickaxe.
-const MINE_SPEED: f32 = 3.0;
-/// Ticks between two blocks she puts down.
-const BUILD_EVERY: u8 = 5;
+/// Ticks between two blocks she puts down with the use key held, as a player's (`rightClickDelay`).
+const BUILD_EVERY: u8 = 4;
 /// Ticks without a word from her driver, or without her, before she is let go.
 const QUIET: u32 = 100;
 /// The most inputs kept waiting for her ticks.
-const QUEUE: usize = 8;
+const QUEUE: usize = 40;
+/// Inputs left waiting after a tick: more, and the oldest are used at once.
+const KEEP: usize = 1;
 const GONE: u32 = 40;
 
 pub(crate) fn is_extension(item: &str) -> bool {
@@ -40,16 +39,10 @@ pub(crate) fn is_extension(item: &str) -> bool {
 
 /// Whether the doll called `name` takes the extension part `item`.
 pub(crate) fn fits(name: &str, item: &str) -> bool {
-    name == goals::NITORI && is_extension(item)
+    (name == goals::NITORI && is_extension(item)) || (name == goals::OOEDO && item == crate::OOEDO_CHIP)
 }
 
 // ---------------------------------------------------------------- server
-
-struct Dig {
-    at: [i32; 3],
-    state: mod_api::BlockState,
-    done: f32,
-}
 
 struct Session {
     doll: u32,
@@ -61,7 +54,6 @@ struct Session {
     /// Wheel turns not applied yet.
     turn: i32,
     slot: usize,
-    dig: Option<Dig>,
     cool: u8,
     /// Ticks since her driver's last message, and since her own last tick; the view last sent.
     quiet: u32,
@@ -71,6 +63,8 @@ struct Session {
     /// and whether she had a camera then: read every `RECHECK` ticks, not each one.
     recheck: u8,
     camera: bool,
+    /// Taken without a Controller: any doll, from anywhere.
+    free: bool,
 }
 
 /// How often a driven doll's data and her driver's Controller are looked at again, in ticks.
@@ -141,25 +135,55 @@ fn distance2(a: [f64; 3], b: [f64; 3]) -> f64 {
 
 /// `player` takes hold of `doll`.
 pub(crate) fn start(host: &mut dyn ServerHost, player: u128, doll: u32) {
-    if SESSIONS.lock().is_ok_and(|s| s.contains_key(&player)) {
+    if SESSIONS.lock().is_ok_and(|s| s.contains_key(&player)) || crate::possess::active(player) {
         return;
     }
-    let camera = match may_drive(host, player, doll) {
-        Ok(camera) => camera,
+    // With the Controller, her owner steps into her (`possess`); driving from afar stays for the
+    // free hold only.
+    match may_drive(host, player, doll) {
+        Ok(_) => return crate::possess::start(host, player, doll),
         Err(why) => return bar(host, player, why),
-    };
+    }
+    #[allow(unreachable_code)]
+    let camera = false;
     let look = host.player(player).and_then(|p| p.entity().rotation(host)).unwrap_or_default();
     let input = RemoteInput { yaw: look[0], pitch: look[1], ..RemoteInput::default() };
     goals::set_drive(doll, Some(drive(&input)));
     let Ok(mut all) = SESSIONS.lock() else { return };
-    all.insert(player, Session { doll, input, queue: VecDeque::new(), leave: false, turn: 0, slot: 0, dig: None, cool: 0, quiet: 0, unseen: 0, sent: Vec::new(), recheck: 0, camera });
+    all.insert(player, Session { doll, input, queue: VecDeque::new(), leave: false, turn: 0, slot: 0, cool: 0, quiet: 0, unseen: 0, sent: Vec::new(), recheck: 0, camera, free: false });
     drop(all);
-    bar(host, player, if camera { "Driving Nitori: sneak to let go" } else { "Driving Nitori without a camera: sneak to let go" });
+    bar(host, player, if camera { "Driving Nitori: Tab lets her go" } else { "Driving Nitori without a camera: Tab lets her go" });
+}
+
+/// `player` takes hold of `doll` without a Controller: any doll of anyone's, wherever she is,
+/// seen from her eyes.
+pub(crate) fn start_free(host: &mut dyn ServerHost, player: u128, doll: u32) {
+    if let Some(old) = SESSIONS.lock().ok().and_then(|s| s.get(&player).map(|s| s.doll)) {
+        if old == doll {
+            return;
+        }
+        end(host, player, "Let go");
+    }
+    let Some(name) = doll_of(host, doll).map(|d| d.name) else { return bar(host, player, "She isn't loaded") };
+    let Ok(data) = DOLL.get(host, Holder::Entity(doll)) else { return bar(host, player, "She isn't loaded") };
+    if goals::base_mode(data.mode) == goals::RIDE {
+        return bar(host, player, "Take her off your head first");
+    }
+    if goals::chest_open() == Some(doll) {
+        return bar(host, player, "Her screen is open");
+    }
+    let look = host.player(player).and_then(|p| p.entity().rotation(host)).unwrap_or_default();
+    let input = RemoteInput { yaw: look[0], pitch: look[1], ..RemoteInput::default() };
+    goals::set_drive(doll, Some(drive(&input)));
+    let Ok(mut all) = SESSIONS.lock() else { return };
+    all.insert(player, Session { doll, input, queue: VecDeque::new(), leave: false, turn: 0, slot: 0, cool: 0, quiet: 0, unseen: 0, sent: Vec::new(), recheck: RECHECK, camera: true, free: true });
+    drop(all);
+    bar(host, player, format!("Driving {name}: Tab lets her go"));
 }
 
 /// The Controller used on nothing: `player`'s nearest Nitori that can be driven.
 pub(crate) fn call(host: &mut dyn ServerHost, player: u128) {
-    if SESSIONS.lock().is_ok_and(|s| s.contains_key(&player)) || !crate::fresh_click(player) {
+    if SESSIONS.lock().is_ok_and(|s| s.contains_key(&player)) || crate::possess::active(player) || !crate::fresh_click(player) {
         return;
     }
     let Some(at) = host.player(player).and_then(|p| p.entity().position(host)) else { return };
@@ -177,21 +201,24 @@ pub(crate) fn call(host: &mut dyn ServerHost, player: u128) {
 }
 
 fn drive(i: &RemoteInput) -> goals::Drive {
-    goals::Drive { forward: f32::from(i.forward), left: f32::from(i.left), jump: i.jump, yaw: i.yaw, pitch: i.pitch, fly: i.fly, down: i.down }
-}
-
-fn crack(host: &mut dyn ServerHost, level: LevelRef, doll: u32, dig: &Dig, stage: i32) {
-    level.set_break_progress(host, -2000 - doll as i32, dig.at, stage);
+    goals::Drive {
+        forward: f32::from(i.forward),
+        left: f32::from(i.left),
+        jump: i.jump,
+        yaw: i.yaw,
+        pitch: i.pitch,
+        fly: i.fly,
+        down: i.down,
+        sprint: i.sprint,
+        sneak: i.sneak && !i.fly,
+    }
 }
 
 /// `player` lets go, and is told why.
 fn end(host: &mut dyn ServerHost, player: u128, why: &str) {
     let Some(s) = SESSIONS.lock().ok().and_then(|mut all| all.remove(&player)) else { return };
     goals::set_drive(s.doll, None);
-    if let Some(entity) = host.entity(s.doll) {
-        if let (Some(dig), Some(level)) = (&s.dig, entity.level(host)) {
-            crack(host, level, s.doll, dig, -1);
-        }
+    if host.entity(s.doll).is_some() {
         // On standby, she keeps to where she was left, not where she was before.
         let holder = Holder::Entity(s.doll);
         if let Ok(mut data) = DOLL.get(host, holder)
@@ -225,7 +252,7 @@ pub(crate) fn server_tick(host: &mut dyn ServerHost) {
 
 /// In the tick of doll `id`, when she is driven: what her driver has her do.
 pub(crate) fn doll_tick(host: &mut dyn ServerHost, id: u32) {
-    if !goals::driven(id) {
+    if !goals::driven(id) || crate::possess::hidden_doll(id) {
         return;
     }
     let found = SESSIONS.lock().ok().and_then(|mut all| {
@@ -233,26 +260,50 @@ pub(crate) fn doll_tick(host: &mut dyn ServerHost, id: u32) {
         s.unseen = 0;
         let turn = std::mem::take(&mut s.turn);
         s.slot = turned(s.slot, turn);
+        if let Some(next) = s.queue.front()
+            && next.pick > 0
+        {
+            s.slot = usize::from(next.pick - 1);
+        }
         s.cool = s.cool.saturating_sub(1);
         // Her position now is after the input she moved by last tick.
         let ack = s.input.seq;
         if let Some(next) = s.queue.pop_front() {
             s.input = next;
         }
+        // Behind her driver (a slow tick): the inputs waiting longest move her now, together.
+        let mut late = [0.0; 3];
+        while s.queue.len() > KEEP {
+            let Some(next) = s.queue.pop_front() else { break };
+            let step = goals::drive_move(&drive(&s.input));
+            for i in 0..3 {
+                late[i] += step[i];
+            }
+            let (place, jump) = (s.input.place, s.input.jump);
+            s.input = RemoteInput { place: next.place || place, jump: next.jump || jump, ..next };
+        }
+        if late != [0.0; 3] {
+            goals::add_catch_up(s.doll, late);
+        }
         s.input.leave |= std::mem::take(&mut s.leave);
         let check = s.recheck == 0;
         s.recheck = if check { RECHECK } else { s.recheck - 1 };
-        Some((*player, s.input, s.slot, s.cool, s.dig.take(), ack, check, s.camera))
+        Some((*player, s.input, s.slot, s.cool, ack, check, s.camera, s.free))
     });
-    let Some((player, mut input, slot, cool, dig, ack, check, mut camera)) = found else {
+    let Some((player, mut input, slot, cool, ack, check, mut camera, free)) = found else {
         goals::set_drive(id, None);
         return;
     };
     if input.leave {
-        return end(host, player, "Let go of Nitori");
+        return end(host, player, "Let go");
     }
     // Her saved data and her driver's hand, every RECHECK ticks: reading them each tick lagged.
-    if check {
+    if check && free {
+        let alive = host.player(player).and_then(|p| host.living(p.entity())).and_then(|l| l.alive(host)) == Some(true);
+        if !alive {
+            return end(host, player, "Let go");
+        }
+    } else if check {
         camera = match may_drive(host, player, id) {
             Ok(camera) => camera,
             Err(why) => return end(host, player, why),
@@ -271,15 +322,13 @@ pub(crate) fn doll_tick(host: &mut dyn ServerHost, id: u32) {
     input.fly = input.fly && (crate::pe::fly(id) || goals::spend_energy(id, goals::NITORI_FLY_FE));
     goals::set_drive(id, Some(drive(&input)));
     let Some(level) = host.entity(id).and_then(|e| e.level(host)) else { return };
-    let dig = mine(host, player, id, level, &input, dig);
-    let placed = input.place && !input.mine && cool == 0 && place(host, player, id, level, &input, slot);
+    let placed = input.place && cool == 0 && place(host, player, id, level, &input, slot);
     let row: Vec<net::Shown> =
         goals::inventory(id).unwrap_or_default().iter().take(SLOTS).map(|s| s.as_ref().map(|s| (s.item.clone(), s.count))).collect();
     let eye = host.entity(id).and_then(|e| e.eye_position(host)).unwrap_or_default();
-    let view = net::encode_remote(Some(&Remote { id, camera, fe: goals::energy(id).unwrap_or(0), pe: crate::pe::of(id).map(|p| (p.pe.min(255) as u8, p.max.min(255) as u8)), slot: slot as u8, row, eye, ack, fly: input.fly }));
+    let view = net::encode_remote(Some(&Remote { id, camera, fe: goals::energy(id).unwrap_or(0), fe_max: goals::energy_cap(id), pe: crate::pe::of(id).map(|p| (p.pe.min(255) as u8, p.max.min(255) as u8)), slot: slot as u8, row, eye, ack, fly: input.fly }));
     let send = SESSIONS.lock().is_ok_and(|mut all| {
         let Some(s) = all.get_mut(&player) else { return false };
-        s.dig = dig;
         if placed {
             s.cool = BUILD_EVERY;
         }
@@ -307,99 +356,6 @@ fn aim(host: &dyn Host, level: LevelRef, eye: [f64; 3], yaw: f32, pitch: f32) ->
     let d = look(yaw, pitch);
     let to = [0, 1, 2].map(|i| eye[i] + d[i] * REACH);
     level.clip(host, eye, to, ClipBlock::Outline, ClipFluid::None).filter(|h| !h.miss && !h.world_border)
-}
-
-fn tool(host: &dyn Host) -> Option<mod_api::ItemStack> {
-    DollStack::new("minecraft:iron_pickaxe", 1).to_game(host)
-}
-
-/// How much of a block of `hardness` she mines in a tick; None for one she can't.
-fn bite(hardness: f32) -> Option<f32> {
-    match hardness {
-        h if h < 0.0 || h > HARDEST => None,
-        h if h <= 0.0 => Some(1.0),
-        h => Some(MINE_SPEED / h / 30.0),
-    }
-}
-
-/// She digs on at what she looks at while her driver holds the attack key: the dig as it is after.
-fn mine(host: &mut dyn ServerHost, player: u128, id: u32, level: LevelRef, input: &RemoteInput, dig: Option<Dig>) -> Option<Dig> {
-    let target = input
-        .mine
-        .then(|| {
-            let hit = aim(host, level, host.entity(id)?.eye_position(host)?, input.yaw, input.pitch)?;
-            Some((hit.block, hit.face, level.block_state(host, hit.block)?))
-        })
-        .flatten();
-    let Some((at, face, state)) = target else {
-        if let Some(old) = &dig {
-            crack(host, level, id, old, -1);
-        }
-        return None;
-    };
-    let mut dig = match dig {
-        Some(d) if d.at == at && d.state == state => d,
-        old => {
-            if let Some(old) = &old {
-                crack(host, level, id, old, -1);
-            }
-            Dig { at, state, done: 0.0 }
-        }
-    };
-    let Some(bite) = host.block_states().destroy_speed(state).and_then(bite) else {
-        bar(host, player, "Too hard for Nitori");
-        return None;
-    };
-    if goals::energy(id).unwrap_or(0) < goals::NITORI_BLOCK_FE {
-        bar(host, player, "Nitori is out of power");
-        return None;
-    }
-    let tool = tool(host)?;
-    if !allowed(host, player, at, face, &tool) {
-        return None;
-    }
-    dig.done += bite;
-    goals::mark_swing(id);
-    if dig.done < 1.0 {
-        crack(host, level, id, &dig, (dig.done * 10.0) as i32);
-        return Some(dig);
-    }
-    crack(host, level, id, &dig, -1);
-    let Ok(Some(drops)) = level.destroy_block(host, at, true, Some(&tool), true) else { return None };
-    goals::spend_energy(id, goals::NITORI_BLOCK_FE);
-    goals::unmark_placed(at);
-    let mut stacks: Vec<DollStack> = drops.iter().filter_map(|s| DollStack::from_game(host, s)).collect();
-    let limits: Vec<u32> = stacks.iter().map(|s| max_stack_size(host, &s.item).unwrap_or(64).max(1)).collect();
-    goals::edit_inventory(id, |row| {
-        for (s, limit) in stacks.iter_mut().zip(&limits) {
-            put_in(row, s, *limit);
-        }
-    });
-    stacks.retain(|s| s.count > 0);
-    if !stacks.is_empty() {
-        let dimension = level.dimension_id().to_owned();
-        drop_stacks(host, &dimension, at.map(|v| f64::from(v) + 0.5), stacks);
-    }
-    None
-}
-
-/// `stack` into `row`, onto stacks like it first; what doesn't fit stays in it.
-fn put_in(row: &mut [Option<DollStack>], stack: &mut DollStack, limit: u32) {
-    for merge in [true, false] {
-        for slot in row.iter_mut() {
-            let have = match slot {
-                Some(here) if merge && same_kind(here, stack) => here.count,
-                None if !merge => 0,
-                _ => continue,
-            };
-            let put = stack.count.min(limit.saturating_sub(have));
-            if put == 0 {
-                continue;
-            }
-            stack.count -= put;
-            *slot = Some(DollStack { count: have + put, ..stack.clone() });
-        }
-    }
 }
 
 /// Whether her driver themself may change the block at `at` (adventure mode, spawn protection).
@@ -512,10 +468,16 @@ struct Driving {
     view: Remote,
     /// Her eyes last client tick and this one.
     eyes: Option<[[f64; 3]; 2]>,
+    /// Her eyes where she is drawn, last client tick and this one: the camera behind her follows these.
+    shown: Option<[[f64; 3]; 2]>,
     keys: RemoteInput,
     turn: i32,
-    /// The use key was let go since the Controller was used: it builds from now on.
-    armed: bool,
+    /// A slot picked with a number key (1 to 9), not sent yet.
+    pick: u8,
+    /// The use key held down since driving began: she builds while it is.
+    use_down: bool,
+    /// Double-tap-forward sprinting, for her as for a player.
+    sprint: Sprint,
     /// Client ticks since the server last spoke of her.
     quiet: u32,
     /// The last input sent, and those the server hasn't moved her by yet, to guess where she is.
@@ -595,9 +557,10 @@ pub(crate) fn first_person_doll() -> Option<u32> {
 pub(crate) fn camera(partial: f64, yaw: f32, pitch: f32) -> Option<[f64; 3]> {
     let d = DRIVING.lock().ok()?;
     let d = d.as_ref().filter(|d| d.view.camera)?;
-    let [was, at] = d.eyes?;
+    let first = FIRST_PERSON.load(std::sync::atomic::Ordering::Relaxed);
+    let [was, at] = if first { d.eyes? } else { d.shown.or(d.eyes)? };
     let eye: [f64; 3] = [0, 1, 2].map(|i| was[i] + (at[i] - was[i]) * partial);
-    if FIRST_PERSON.load(std::sync::atomic::Ordering::Relaxed) {
+    if first {
         return Some(eye);
     }
     Some(behind(eye, yaw, pitch))
@@ -694,8 +657,10 @@ pub(crate) fn take_keys(event: &mut mod_api::MovementInputEvent) {
     d.keys.forward = way(event.forward_key, event.backward_key);
     d.keys.left = way(event.left_key, event.right_key);
     d.keys.jump = event.jump;
-    d.keys.down = event.sprint;
-    d.keys.leave |= event.sneak;
+    d.keys.sneak = event.sneak;
+    d.keys.down = event.sneak;
+    let tapped = d.sprint.step(event.forward_key, event.backward_key, event.sneak);
+    d.keys.sprint = (event.sprint || tapped) && d.keys.forward > 0 && !event.sneak;
     event.forward = 0.0;
     event.strafe = 0.0;
     event.jump = false;
@@ -719,9 +684,9 @@ pub(crate) fn scrolled(by: f64) -> bool {
 
 pub(crate) fn client_tick(host: &mut dyn ClientHost) {
     keep_view(host);
-    let held = |key: &str| host.mapping(key).ok().flatten().is_some_and(|m| m.down);
-    let (attack, using) = (held("key.attack"), held("key.use"));
     let playing = host.playing();
+    // Tab, the key itself (not a mapping), lets her go; the player list it holds open is hidden.
+    let tab = playing && host.is_key_down(TAB);
     let look = host.local_player().and_then(|p| p.entity().rotation(host));
     let input = {
         let Ok(mut slot) = DRIVING.lock() else { return };
@@ -731,9 +696,10 @@ pub(crate) fn client_tick(host: &mut dyn ClientHost) {
             *slot = None;
             return;
         }
-        d.armed |= !using;
+        d.keys.leave |= tab;
         let keys = std::mem::take(&mut d.keys);
         let turn = std::mem::take(&mut d.turn) as i8;
+        let pick = std::mem::take(&mut d.pick);
         // With a screen open she stands still.
         let keys = if playing { keys } else { RemoteInput { leave: keys.leave, ..RemoteInput::default() } };
         // Jump twice quickly to fly, and again to land.
@@ -754,7 +720,7 @@ pub(crate) fn client_tick(host: &mut dyn ClientHost) {
         }
         let [yaw, pitch] = look.unwrap_or_default();
         d.seq = d.seq.wrapping_add(1);
-        let input = RemoteInput { mine: playing && attack, place: playing && using && d.armed, turn, yaw, pitch, seq: d.seq, fly: d.fly, down: d.fly && keys.down, ..keys };
+        let input = RemoteInput { place: playing && d.use_down, turn, pick, yaw, pitch, seq: d.seq, fly: d.fly, down: d.fly && keys.down, ..keys };
         d.unacked.push_back((d.seq, drive(&input)));
         while d.unacked.len() > 100 {
             d.unacked.pop_front();
@@ -766,6 +732,8 @@ pub(crate) fn client_tick(host: &mut dyn ClientHost) {
             Some(guess(d.view.eye, d.view.ack, &d.unacked))
         };
         d.eyes = at.map(|at| [d.eyes.map_or(at, |e| e[1]), at]);
+        let drawn = host.entity(d.view.id).and_then(|e| e.eye_position(host));
+        d.shown = drawn.map(|at| [d.shown.map_or(at, |e| e[1]), at]);
         input
     };
     let _ = host.send_payload_to_server(
@@ -774,7 +742,7 @@ pub(crate) fn client_tick(host: &mut dyn ClientHost) {
     );
 }
 
-/// The block she would mine or build on, outlined as the game outlines the player's own.
+/// The block she would build on, outlined as the game outlines the player's own.
 pub(crate) fn draw_aim(host: &dyn ClientHost, draw: &mut dyn mod_api::WorldDrawContext) {
     let Some((id, guessed)) = DRIVING.lock().ok().and_then(|d| d.as_ref().map(|d| (d.view.id, d.eyes.map(|e| e[1])))) else { return };
     let Some(her) = host.entity(id) else { return };
@@ -794,28 +762,91 @@ pub(crate) fn draw_aim(host: &dyn ClientHost, draw: &mut dyn mod_api::WorldDrawC
     let _ = draw.lines(&lines);
 }
 
-/// Her row and power at the top of the screen, the slot she builds from edged.
+/// A key press while driving, before the game acts on it: whether it is hers (and dropped for the
+/// player). The use key builds while held; the number keys pick a slot of her row; Tab (`TAB`) lets
+/// her go. Inventory, attack, drop, swap hands and pick block do nothing, so the Controller stays in
+/// the player's hand and she mines nothing.
+pub(crate) fn key(mapping: &str, pressed: bool) -> bool {
+    let Ok(mut d) = DRIVING.lock() else { return false };
+    let Some(d) = d.as_mut() else { return false };
+    if mapping == "key.use" {
+        d.use_down = pressed;
+        return true;
+    }
+    if !pressed {
+        return false;
+    }
+    match mapping {
+        "key.inventory" | "key.attack" | "key.drop" | "key.swapOffhand" | "key.pickItem" => {}
+        _ => match mapping.strip_prefix("key.hotbar.").and_then(|n| n.parse::<u8>().ok()) {
+            Some(n @ 1..=9) => d.pick = n,
+            _ => return false,
+        },
+    }
+    true
+}
+
+/// The player's own HUD rows hidden while driving: her hotbar, power and points are drawn in their
+/// place (`draw_hud`).
+pub(crate) fn hides_layer(layer: &str) -> bool {
+    driving()
+        && matches!(
+            layer,
+            "minecraft:hotbar" | "minecraft:player_list" | "minecraft:player_health" | "minecraft:contextual_info_bar" | "minecraft:selected_item_name"
+        )
+}
+
+/// The key that lets her go: Tab.
+const TAB: &str = "key.keyboard.tab";
+
+/// The most PE pips drawn in a row, where a player's food is.
+const PIPS: usize = 16;
+
+/// Her HUD, as a player's: her row as the game's hotbar at the bottom, the slot she builds from
+/// picked out; her power as a bar where a player's health is, and her generator's Point Energy as
+/// pips where their food is; a short line of what the keys do at the top.
 pub(crate) fn draw_hud(host: &dyn ClientHost, draw: &mut dyn mod_api::DrawContext) {
     let Some(v) = DRIVING.lock().ok().and_then(|d| d.as_ref().map(|d| d.view.clone())) else { return };
-    let [w, _] = draw.size();
-    let (x, y) = ((w / 2.0 - 81.0).round(), 18.0);
-    let flying = if v.fly { "flying (jump twice to land)  ·  " } else { "jump twice to fly  ·  " };
-    let pe = v.pe.map_or(String::new(), |(pe, max)| format!("  ·  {pe} / {max} PE"));
-    let line = format!("Nitori  {} / {} FE{pe}  ·  {flying}sneak to let go", v.fe, goals::NITORI_FE);
-    let tw = draw.text_width(&line);
-    draw.text(&line, [(w - tw) / 2.0, y - 12.0], 0xFF7F_F5B8, true);
+    let [w, h] = draw.size();
+    let x = (w / 2.0 - 91.0).round();
+    let y = h - 22.0;
+    draw.sprite("gui/sprites/hud/hotbar", [0.0, 0.0, 182.0, 22.0], [x, y, 182.0, 22.0], None);
+    draw.sprite("gui/sprites/hud/hotbar_selection", [0.0, 0.0, 24.0, 23.0], [x - 1.0 + 20.0 * f32::from(v.slot), y - 1.0, 24.0, 23.0], None);
     for i in 0..SLOTS {
-        let sx = x + 18.0 * i as f32;
-        let edge = if i == usize::from(v.slot) { 0xFF36_E38A } else { 0x80_373737 };
-        draw.fill([sx, y, 18.0, 18.0], edge);
-        draw.fill([sx + 1.0, y + 1.0, 16.0, 16.0], 0xC010_1810);
         if let Some(Some((item, count))) = v.row.get(i)
             && let Some(stack) = DollStack::new(item.clone(), *count).to_game(host)
         {
             let label = (*count > 1).then(|| count.to_string());
-            draw.gui_draw_item_with(&stack, [sx + 1.0, y + 1.0], label.as_deref());
+            draw.gui_draw_item_with(&stack, [x + 3.0 + 20.0 * i as f32, y + 3.0], label.as_deref());
         }
     }
+    // Her power, where a player's hearts are: a red bar, its FE over it.
+    let (bx, by) = (x, y - 9.0);
+    let full = (f64::from(v.fe) / f64::from(v.fe_max.max(1))).clamp(0.0, 1.0) as f32;
+    draw.fill([bx, by, 81.0, 5.0], 0xFF20_1010);
+    draw.fill([bx + 1.0, by + 1.0, 79.0 * full, 3.0], 0xFFE0_3030);
+    draw.text(&format!("{} FE", v.fe), [bx, by - 10.0], 0xFFFF_7070, true);
+    // Her generator's points, where a player's food is: blue pips from the right.
+    if let Some((pe, max)) = v.pe {
+        let (pe, max) = (usize::from(pe), usize::from(max).min(PIPS));
+        let right = x + 182.0;
+        for k in 0..max {
+            let px = right - 5.0 * (k + 1) as f32;
+            draw.fill([px, by, 4.0, 5.0], 0xFF10_1830);
+            if k < pe {
+                draw.fill([px + 0.5, by + 0.5, 3.0, 4.0], 0xFF55_C8FF);
+            }
+        }
+        let label = format!("{pe} / {max} PE");
+        draw.text(&label, [right - draw.text_width(&label), by - 10.0], 0xFF7F_D8FF, true);
+    }
+    let line = if v.fly {
+        "Nitori  ·  flying: jump to climb, sneak to sink, jump twice to land  ·  Tab: let go"
+    } else {
+        "Nitori  ·  jump twice to fly  ·  Tab: let go"
+    };
+    let tw = draw.text_width(line);
+    draw.text(line, [(w - tw) / 2.0, 6.0], 0xFF7F_F5B8, true);
 }
 
 #[cfg(test)]
@@ -830,11 +861,39 @@ mod tests {
     }
 
     #[test]
-    fn she_mines_stone_but_no_obsidian() {
-        assert_eq!(bite(-1.0), None);
-        assert_eq!(bite(50.0), None);
-        assert_eq!(bite(0.0), Some(1.0));
-        assert_eq!((1.0 / bite(1.5).unwrap()).ceil() as u32, 15);
+    fn the_keys_are_hers_while_driving() {
+        *DRIVING.lock().unwrap() = None;
+        assert!(!key("key.hotbar.3", true) && !key("key.use", true));
+        *DRIVING.lock().unwrap() = Some(Driving::default());
+        assert!(key("key.hotbar.3", true) && key("key.attack", true) && key("key.drop", true));
+        assert!(key("key.use", true));
+        assert!(!key("key.jump", true));
+        {
+            let d = DRIVING.lock().unwrap();
+            let d = d.as_ref().unwrap();
+            assert_eq!((d.pick, d.use_down, d.keys.leave), (3, true, false));
+        }
+        // Inventory and sprint are not hers to let go with: Tab is, read in the client tick.
+        assert!(key("key.use", false) && key("key.inventory", true) && !key("key.sprint", true));
+        {
+            let d = DRIVING.lock().unwrap();
+            let d = d.as_ref().unwrap();
+            assert!(!d.use_down && !d.keys.leave);
+        }
+        assert!(hides_layer("minecraft:hotbar") && hides_layer("minecraft:player_health") && !hides_layer("minecraft:chat"));
+        *DRIVING.lock().unwrap() = None;
+        assert!(!hides_layer("minecraft:hotbar"));
+    }
+
+    #[test]
+    fn she_sprints_and_crouches_as_a_player() {
+        let walk = goals::Drive { forward: 1.0, ..goals::Drive::default() };
+        let speed = |d: goals::Drive| (goals::drive_push(&d)[1] * 1000.0).round() as i32;
+        assert_eq!(speed(walk), 200);
+        assert_eq!(speed(goals::Drive { sprint: true, ..walk }), 260);
+        assert_eq!(speed(goals::Drive { sneak: true, ..walk }), 60);
+        let fly = goals::Drive { fly: true, ..walk };
+        assert_eq!((goals::drive_move(&goals::Drive { sprint: true, ..fly })[2] * 100.0).round() as i32, 60);
     }
 
     #[test]
@@ -851,20 +910,6 @@ mod tests {
         );
         assert_eq!(faced("minecraft:oak_log[axis=y]", BlockFace::East, 0.0), "minecraft:oak_log[axis=x]");
         assert_eq!(faced("minecraft:stone", BlockFace::Up, 0.0), "minecraft:stone");
-    }
-
-    #[test]
-    fn what_she_mines_stacks_first() {
-        let mut row = vec![None, Some(DollStack::new("minecraft:dirt", 63)), None];
-        let mut got = DollStack::new("minecraft:dirt", 3);
-        put_in(&mut row, &mut got, 64);
-        assert_eq!(got.count, 0);
-        assert_eq!(row[1].as_ref().map(|s| s.count), Some(64));
-        assert_eq!(row[0].as_ref().map(|s| s.count), Some(2));
-        let mut full = vec![Some(DollStack::new("minecraft:stone", 64))];
-        let mut more = DollStack::new("minecraft:stone", 5);
-        put_in(&mut full, &mut more, 64);
-        assert_eq!(more.count, 5);
     }
 
     #[test]

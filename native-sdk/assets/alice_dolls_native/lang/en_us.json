@@ -1,5 +1,13 @@
 {
   "effect.alice_dolls_native.danmaku_power": "Danmaku Power",
   "effect.alice_dolls_native.lumberjack": "Lumberjack",
+  "enchantment.alice_dolls_native.enders_ender": "Ender's Ender",
+  "enchantment.alice_dolls_native.enders_ender.desc": "Danmaku can actually damage Endermen",
+  "enchantment.alice_dolls_native.impeding": "Impeding Danmaku",
+  "enchantment.alice_dolls_native.impeding.desc": "Danmaku slows what it hits: Slowness II to V",
+  "enchantment.alice_dolls_native.powerful": "Powerful Danmaku",
+  "enchantment.alice_dolls_native.powerful.desc": "Danmaku hits harder, as Power does an arrow",
+  "enchantment.alice_dolls_native.speedy": "Speedy Danmaku",
+  "enchantment.alice_dolls_native.speedy.desc": "Danmaku travels at x2 regular speed at lv I and x3 at lv II (goheis; other casters lv I only)",
   "key.alice_dolls_native.open_back": "Open storage doll on your back"
 }

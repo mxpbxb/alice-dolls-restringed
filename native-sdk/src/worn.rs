@@ -24,6 +24,8 @@ const ALL_SLOTS: u16 = (1 << 11) - 1;
 const FIRST_SLOTS: u32 = 9;
 /// `Slot::Back` and `Slot::Back2`.
 const BACK: [usize; 2] = [3, 10];
+/// The second Back slot: dolls go there and only there (Curios Horizon's `curios:back_2`).
+const DOLL_BACK: usize = 10;
 
 fn encode_mask(mask: &u16) -> Result<Compound, AttachmentError> {
     Ok([
@@ -66,6 +68,9 @@ static ACCESSORIES: AttachmentType<StackList<ItemResource>> = AttachmentType {
 };
 
 /// What `player` wears on their back: each enabled Back slot with something in it, and its item.
+/// The doll whose own gifts a player in her form does without, by player.
+static GIFTS_OFF: LazyLock<Mutex<HashMap<u128, &'static Doll>>> = LazyLock::new(Default::default);
+
 fn on_back(host: &mut dyn ServerHost, player: u128) -> Vec<(usize, String)> {
     let holder = Holder::Player(player);
     let Ok(Some(enabled)) = ENABLED.get_existing(host, holder) else { return Vec::new() };
@@ -84,6 +89,125 @@ fn on_back(host: &mut dyn ServerHost, player: u128) -> Vec<(usize, String)> {
         },
     };
     worn.into_iter().map(|(slot, item)| (slot, item.item().id(host))).collect()
+}
+
+pub(crate) fn tend_on_back(host: &mut dyn ServerHost, player: u128) -> Option<DollStack> {
+    on_back(host, player).into_iter().filter_map(|(slot, _)| worn_stack(host, player, slot)).find(crate::tend::is_hers)
+}
+
+/// Whether `player` wears `item` in any of their enabled Curios slots (the Closed 3rd Eye on a belt).
+pub(crate) fn wears_item(host: &mut dyn ServerHost, player: u128, item: &str) -> bool {
+    let holder = Holder::Player(player);
+    let enabled = ENABLED.get_existing(host, holder).ok().flatten().unwrap_or(ALL_SLOTS);
+    let Ok(Some(items)) = ACCESSORIES.get_existing(host, holder) else { return false };
+    items.iter().enumerate().filter(|(slot, _)| *slot < 16 && enabled & (1 << slot) != 0).any(|(_, s)| {
+        s.as_ref().is_some_and(|(i, _)| i.item().id(host) == item)
+    })
+}
+
+fn free_back_slot(host: &mut dyn ServerHost, player: u128) -> Option<usize> {
+    let holder = Holder::Player(player);
+    let enabled = ENABLED.get_existing(host, holder).ok().flatten().unwrap_or(ALL_SLOTS);
+    let items = ACCESSORIES.get_existing(host, holder).ok().flatten().unwrap_or_default();
+    (enabled & (1 << DOLL_BACK) != 0 && items.get(DOLL_BACK).is_none_or(Option::is_none)).then_some(DOLL_BACK)
+}
+
+/// Where each of the two Back slots' things belongs, if one is in the wrong slot: a doll worn in
+/// the first goes to the second, and anything else in the second to the first, swapping when both are.
+fn sorted_back(first_is_doll: Option<bool>, second_is_doll: Option<bool>) -> bool {
+    match (first_is_doll, second_is_doll) {
+        (Some(true), None | Some(false)) => true,
+        (None, Some(false)) => true,
+        _ => false,
+    }
+}
+
+/// Moves a doll out of the first Back slot into the second (and what was there into the first).
+fn sort_back(host: &mut dyn ServerHost, player: u128) {
+    let holder = Holder::Player(player);
+    let Ok(Some(mut items)) = ACCESSORIES.get_existing(host, holder) else { return };
+    let is_doll = |host: &dyn ServerHost, slot: usize| {
+        items.get(slot).and_then(Option::as_ref).map(|(item, _)| crate::doll_for_item(&item.item().id(host)).is_some())
+    };
+    let (first, second) = (BACK[0], DOLL_BACK);
+    if !sorted_back(is_doll(host, first), is_doll(host, second)) {
+        return;
+    }
+    if items.len() <= second {
+        items.resize(second + 1, None);
+    }
+    items.swap(first, second);
+    let _ = ACCESSORIES.set(host, holder, items);
+}
+
+/// Takes whatever another doll is worn in the doll Back slot out of it, for `player`'s inventory.
+pub(crate) fn clear_doll_back(host: &mut dyn ServerHost, player: u128) -> Option<DollStack> {
+    let holder = Holder::Player(player);
+    let enabled = ENABLED.get_existing(host, holder).ok().flatten().unwrap_or(ALL_SLOTS);
+    if enabled & (1 << DOLL_BACK) == 0 {
+        return None;
+    }
+    let mut items = ACCESSORIES.get_existing(host, holder).ok().flatten()?;
+    let taken = worn_stack(host, player, DOLL_BACK)?;
+    items[DOLL_BACK] = None;
+    ACCESSORIES.set(host, holder, items).ok()?;
+    Some(taken)
+}
+
+/// Every doll item worn in `player`'s accessory slots, by slot.
+pub(crate) fn curio_dolls(host: &mut dyn ServerHost, player: u128) -> Vec<(usize, DollStack)> {
+    let Ok(Some(items)) = ACCESSORIES.get_existing(host, Holder::Player(player)) else { return Vec::new() };
+    let slots: Vec<usize> = items
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.as_ref().is_some_and(|(i, _)| crate::doll_for_item(&i.item().id(host)).is_some()))
+        .map(|(slot, _)| slot)
+        .collect();
+    slots.into_iter().filter_map(|slot| Some((slot, worn_stack(host, player, slot)?))).collect()
+}
+
+/// Takes the doll item out of `player`'s accessory slot `slot`.
+pub(crate) fn take_curio(host: &mut dyn ServerHost, player: u128, slot: usize) -> Option<DollStack> {
+    let holder = Holder::Player(player);
+    let taken = worn_stack(host, player, slot)?;
+    crate::doll_for_item(&taken.item)?;
+    let mut items = ACCESSORIES.get_existing(host, holder).ok().flatten()?;
+    *items.get_mut(slot)? = None;
+    ACCESSORIES.set(host, holder, items).ok()?;
+    Some(taken)
+}
+
+/// Takes her out of whichever Back slot she is worn in, for `player`'s inventory.
+pub(crate) fn take_tend_off(host: &mut dyn ServerHost, player: u128) -> Option<DollStack> {
+    let holder = Holder::Player(player);
+    let slot = on_back(host, player).into_iter().map(|(slot, _)| slot).find(|slot| worn_stack(host, player, *slot).is_some_and(|s| crate::tend::is_hers(&s)))?;
+    let taken = worn_stack(host, player, slot)?;
+    let mut items = ACCESSORIES.get_existing(host, holder).ok().flatten()?;
+    *items.get_mut(slot)? = None;
+    ACCESSORIES.set(host, holder, items).ok()?;
+    Some(taken)
+}
+
+/// Puts `stack` back in the doll Back slot (after a take that found no room for it).
+pub(crate) fn put_tend_back(host: &mut dyn ServerHost, player: u128, stack: &DollStack) -> bool {
+    put_on_back(host, player, stack)
+}
+
+pub(crate) fn back_free(host: &mut dyn ServerHost, player: u128) -> bool {
+    free_back_slot(host, player).is_some()
+}
+
+/// `stack` put in `player`'s first free enabled Back slot: whether it went in.
+pub(crate) fn put_on_back(host: &mut dyn ServerHost, player: u128, stack: &DollStack) -> bool {
+    let Some(slot) = free_back_slot(host, player) else { return false };
+    let Some(game) = stack.to_game(host) else { return false };
+    let holder = Holder::Player(player);
+    let mut items = ACCESSORIES.get_existing(host, holder).ok().flatten().unwrap_or_default();
+    if items.len() <= slot {
+        items.resize(slot + 1, None);
+    }
+    items[slot] = Some((ItemResource::of(&game), 1));
+    ACCESSORIES.set(host, holder, items).is_ok()
 }
 
 fn worn_stack(host: &mut dyn ServerHost, player: u128, slot: usize) -> Option<DollStack> {
@@ -140,7 +264,7 @@ fn power_of(amplifier: i32) -> f32 {
 
 /// Danmaku, magic and the skills that hurt by them: thrown shots (Touhou Items', Lunatic's), mob
 /// projectiles (Touhou Mobs' spells cast by a player), magic, and the types mods name for them.
-fn is_danmaku(damage_type: &str) -> bool {
+pub(crate) fn is_danmaku(damage_type: &str) -> bool {
     let ty = damage_type.strip_prefix("minecraft:").unwrap_or(damage_type);
     matches!(ty, "indirect_magic" | "thrown" | "mob_projectile")
         || ["danmaku", "spell", "magic"].iter().any(|word| ty.contains(word))
@@ -198,22 +322,50 @@ pub(crate) fn tick(host: &mut dyn ServerHost, players: &[PlayerView]) {
     let mut power = HashMap::new();
     let mut all: HashMap<u128, Vec<&'static Doll>> = HashMap::new();
     for p in players {
+        sort_back(host, p.uuid);
         let back = on_back(host, p.uuid);
         let dolls: Vec<&'static Doll> = back.iter().filter_map(|(_, item)| crate::doll_for_item(item)).collect();
+        let gifts_off = crate::tend::worn_by(p.uuid)
+            .then(|| tend_on_back(host, p.uuid))
+            .flatten()
+            .and_then(|s| crate::doll_for_item(&s.item));
         if let Some(amplifier) = effect_level(host, p.uuid, DANMAKU_POWER) {
             power.insert(p.uuid, amplifier);
         }
+        GIFTS_OFF.lock().ok().map(|mut g| match gifts_off {
+            Some(d) => g.insert(p.uuid, d),
+            None => g.remove(&p.uuid),
+        });
         if dolls.is_empty() {
             continue;
         }
         if p.game_mode != 3 && effect_level(host, p.uuid, "minecraft:invisibility").is_none() {
             // A backpack beside a doll shares the back with her: the Backpacks mod draws it.
             let shown = |item: &String| item == BACKPACK || crate::doll_for_item(item).is_some();
-            drawn.push((p.name.clone(), back.into_iter().map(|(_, item)| item).filter(shown).collect()));
+            let mut items = Vec::new();
+            for (slot, item) in back.into_iter().filter(|(_, i)| shown(i)) {
+                let pacified = crate::doll_for_item(&item).is_some_and(|d| {
+                    crate::pacifier_drawn(d.name)
+                        && worn_stack(host, p.uuid, slot).is_some_and(|s| crate::baubles_in(&s).iter().flatten().any(|b| b.item == crate::PACIFIER_ITEM))
+                });
+                items.push(if pacified { format!("{item}{}", crate::WORN_PACIFIED) } else { item });
+            }
+            drawn.push((p.name.clone(), items));
         }
         all.insert(p.uuid, dolls);
     }
     WORN.lock().ok().map(|mut w| *w = all.clone());
+    let all: HashMap<u128, Vec<&'static Doll>> = all
+        .into_iter()
+        .map(|(player, mut dolls)| {
+            if let Some(off) = GIFTS_OFF.lock().ok().and_then(|g| g.get(&player).copied())
+                && let Some(i) = dolls.iter().position(|d| std::ptr::eq(*d, off))
+            {
+                dolls.remove(i);
+            }
+            (player, dolls)
+        })
+        .collect();
     POWER.lock().ok().map(|mut p| *p = power);
     if now % 20 == 0 {
         for (player, dolls) in all {
@@ -243,8 +395,8 @@ fn effect_level(host: &dyn ServerHost, player: u128, effect: &str) -> Option<i32
     living.effect(host, host.effect_key(effect)?).map(|e| e.amplifier)
 }
 
-/// What worn dolls give: as on the head, but Eirin's Regeneration doubled and none of Patchouli's
-/// slowness. (Aya's Speed on the back is less than on the head: `backs.rs`, with the rest.)
+/// What worn dolls give: as on the head, with Eirin's Regeneration II and none of Patchouli's
+/// slowness. (Aya's Speed II on the back is in `backs.rs`, with the rest.)
 fn give_effects(host: &mut dyn ServerHost, player: u128, dolls: &[&'static Doll]) {
     for doll in dolls {
         if let Some((effect, amplifier)) = gift(doll.name) {
@@ -252,7 +404,7 @@ fn give_effects(host: &mut dyn ServerHost, player: u128, dolls: &[&'static Doll]
         }
     }
     if dolls.iter().any(|d| d.name == goals::EIRIN) {
-        crate::add_riding_effect(host, player, "minecraft:regeneration", 3);
+        crate::add_riding_effect(host, player, "minecraft:regeneration", 1);
     }
 }
 
@@ -290,6 +442,45 @@ pub(crate) fn carried(id: u32) -> Option<u128> {
     CARRIED.lock().ok()?.get(&id).map(|c| c.player)
 }
 
+static PACK_ASKED: Mutex<Vec<u128>> = Mutex::new(Vec::new());
+
+/// Her pack, opened off `player`'s back.
+pub(crate) fn ask_pack(player: u128) {
+    if let Ok(mut a) = PACK_ASKED.lock()
+        && a.len() < 64
+        && !a.contains(&player)
+    {
+        a.push(player);
+    }
+}
+
+fn tend_pack(host: &mut dyn ServerHost, player: PlayerRef) -> Option<u32> {
+    let uuid = player.uuid();
+    let (slot, stack) = on_back(host, uuid).into_iter().find_map(|(slot, _)| worn_stack(host, uuid, slot).filter(crate::tend::is_hers).map(|s| (slot, s)))?;
+    let doll = crate::doll_for_item(&stack.item)?;
+    let mut data = data_in(doll, uuid, &stack);
+    data.items = crate::items_in(&stack, crate::tend::PACK_SLOTS);
+    data.phantom = true;
+    if let Some(out) = crate::tend::seat_lance(&mut data.items) {
+        host.give_doll_stack(uuid, out);
+    }
+    let old: Vec<u32> = CARRIED.lock().ok()?.iter().filter(|(_, c)| c.player == uuid).map(|(id, _)| *id).collect();
+    for id in old {
+        discard(host, id);
+    }
+    let dimension = player.level(host)?.dimension_id().to_owned();
+    let at = player.entity().position(host)?;
+    let mut nbt = doll_menu::stand_nbt();
+    nbt.insert("CustomName".into(), Tag::String(doll.name.into()));
+    let id = host.summon(&dimension, "minecraft:armor_stand", at, nbt)?;
+    CARRIED.lock().ok()?.insert(id, Carried { player: uuid, slot, doll, idle: 0 });
+    if !save(host, Holder::Entity(id), data) {
+        discard(host, id);
+        return None;
+    }
+    Some(id)
+}
+
 pub(crate) fn ask(player: u128) {
     if let Ok(mut asked) = ASKED.lock()
         && asked.len() < 64
@@ -320,6 +511,10 @@ pub(crate) fn londons_to_shanghais(host: &mut dyn ServerHost, player: u128) {
 
 pub(crate) fn player_tick(host: &mut dyn ServerHost, player: PlayerRef) -> Option<u32> {
     let uuid = player.uuid();
+    let pack = PACK_ASKED.lock().ok().and_then(|mut a| a.iter().position(|p| *p == uuid).map(|at| a.remove(at)));
+    if pack.is_some() {
+        return tend_pack(host, player);
+    }
     {
         let mut asked = ASKED.lock().ok()?;
         let at = asked.iter().position(|p| *p == uuid)?;
@@ -364,6 +559,8 @@ fn data_in(doll: &Doll, owner: u128, stack: &DollStack) -> DollData {
         form_level,
         filter: crate::filter_in(stack).0,
         whitelist: crate::filter_in(stack).1,
+        nickname: crate::name_in(doll, stack),
+        tag: crate::tag_in(stack).unwrap_or(0),
         ..DollData::default()
     }
 }
@@ -381,9 +578,17 @@ fn stack_with(stack: &DollStack, doll: &'static Doll, data: &DollData) -> DollSt
         trades: Vec::new(),
         filter: data.filter.clone(),
         whitelist: data.whitelist,
+        nickname: data.nickname.clone(),
+        tag: data.tag,
     };
-    let container =
+    let mut container =
         crate::belongings(&known).into_iter().next().and_then(|s| s.extra).map(|e| e.container).unwrap_or_default();
+    // A name it takes from its own (anvil) name needs no marker beside it.
+    if !stack.container().iter().any(|(i, _)| *i == crate::NAME_IN_ITEM) && crate::name_in(doll, stack) == data.nickname {
+        container.retain(|(i, _)| *i != crate::NAME_IN_ITEM);
+    }
+    // Her mark stays.
+    container.extend(stack.container().iter().filter(|(i, _)| *i == crate::tend::MARK_IN_ITEM).cloned());
     let mut out = stack.clone();
     let mut extra = out.extra.take().unwrap_or_default();
     extra.container = container;
@@ -468,9 +673,36 @@ pub(crate) fn stand_tick(host: &mut dyn ServerHost, id: u32) -> bool {
     carried(id).is_some()
 }
 
+pub(crate) fn put_back(host: &mut dyn ServerHost, player: u128, stack: &DollStack) -> bool {
+    let holder = Holder::Player(player);
+    let Ok(Some(mut items)) = ACCESSORIES.get_existing(host, holder) else { return false };
+    let Some(game) = stack.to_game(host) else { return false };
+    for slot in BACK {
+        let Some(Some(place)) = items.get(slot) else { continue };
+        let theirs = place.0.to_stack(1).and_then(|g| DollStack::from_game(host, &g)).is_some_and(|s| crate::tend::is_hers(&s));
+        if theirs {
+            if let Some(Some(place)) = items.get_mut(slot) {
+                place.0 = ItemResource::of(&game);
+            }
+            return ACCESSORIES.set(host, holder, items).is_ok();
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dolls_sort_into_the_second_back_slot() {
+        assert!(sorted_back(Some(true), None), "a doll in the first moves over");
+        assert!(sorted_back(Some(true), Some(false)), "swapping with a backpack");
+        assert!(sorted_back(None, Some(false)), "a backpack in the second moves back");
+        assert!(!sorted_back(Some(false), Some(true)), "already right");
+        assert!(!sorted_back(Some(true), Some(true)), "two dolls: left as they are");
+        assert!(!sorted_back(None, Some(true)));
+    }
 
     fn worn(items: &[&str]) -> Vec<(usize, String)> {
         BACK.into_iter().zip(items).map(|(slot, item)| (slot, (*item).to_owned())).collect()

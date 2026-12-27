@@ -201,6 +201,30 @@ fn draw_held(host: &dyn Host, draw: &mut dyn BlockEntityDrawContext, item: &str)
     }
 }
 
+/// The Pacifier on a doll's mouth, as its preview put it: its 3D model turned to face her front, its
+/// back on her face and its nub at her mouth, two fifths of her head across.
+fn draw_pacifier(_host: &dyn Host, draw: &mut dyn BlockEntityDrawContext, head: &ModelBox) {
+    const ACROSS: f32 = 14.0;
+    const NUB: [f32; 2] = [8.0, 9.5];
+    const BACK: f32 = 9.0;
+    let s = head.size[0] * 0.4 / ACROSS;
+    let cx = head.pivot[0] + head.offset[0] + head.size[0] / 2.0;
+    let chin = 24.0 - (head.pivot[1] + head.offset[1] + head.size[1]);
+    let mouth = chin + head.size[1] / 8.0;
+    let face = -(head.pivot[2] + head.offset[2]);
+    let place = |p: [f32; 3]| {
+        let (x, y, z) = (16.0 - p[0], p[1], 16.0 - p[2]);
+        [
+            ((x - (16.0 - NUB[0])) * s + cx) / 16.0,
+            ((y - NUB[1]) * s + mouth) / 16.0,
+            ((z - (16.0 - BACK)) * s + face) / 16.0,
+        ]
+    };
+    for (corners, uv) in crate::pacifier_model::FACES.iter() {
+        draw.quad(super::PACIFIER_SPRITE, corners.map(place), *uv, 0xFF_FF_FF);
+    }
+}
+
 /// Draws the doll for one frame.
 pub fn draw_doll(
     host: &dyn Host,
@@ -269,6 +293,9 @@ pub fn draw_doll(
     draw.rotate_about([0.0, 1.0, 0.0], -mob.head_yaw, neck);
     draw.rotate_about([1.0, 0.0, 0.0], mob.pitch, neck);
     draw_box(draw, sprite, &HEAD, tint);
+    if super::pacifier_on(mob.id) {
+        draw_pacifier(host, draw, &HEAD);
+    }
     draw_swung(draw, sprite, &RIBBON, RIBBON_TILT, tint);
     draw.pop();
 
@@ -466,6 +493,13 @@ const TALL_SKIRT: [Part; 3] = [
         NO_TURN,
     ),
 ];
+
+/// Every character doll is drawn 7% under its model's own size; Goliath keeps his.
+pub const CHARACTER_SHRINK: f32 = 0.93;
+
+pub fn drawn_scale(model: &Model) -> f32 {
+    if std::ptr::eq(model, &GOLIATH) { model.scale } else { model.scale * CHARACTER_SHRINK }
+}
 
 pub static MARISA: Model = Model {
     tex: [64.0, 64.0],
@@ -1625,6 +1659,146 @@ pub static ALICE: Model = Model {
     scale: 1.0,
 };
 
+/// Satori (mxpbxb's `satori doll.bbmodel`): Alice's boxes in her own colours, three gold pieces
+/// over her head, and her third eye on her chest (`SATORI_EYE`, drawn with its own texture).
+pub static SATORI: Model = Model {
+    tex: [64.0, 64.0],
+    parts: &[
+        bx(
+            Head,
+            false,
+            [0.0, 0.0],
+            [-3.0, -6.0, -3.0],
+            [6.0, 6.0, 6.0],
+            0.0,
+            [0.0, 6.0, 0.0],
+            [0.0, 0.0, 0.0],
+        ),
+        bx(
+            Headwear,
+            false,
+            [24.0, 0.0],
+            [-3.0, -6.0, -3.0],
+            [6.0, 6.0, 6.0],
+            0.375,
+            [0.0, 6.0, 0.0],
+            [0.0, 0.0, 0.0],
+        ),
+        bx(
+            Body,
+            false,
+            [0.0, 12.0],
+            [-3.0, 0.0, -1.5],
+            [6.0, 8.0, 3.0],
+            0.0,
+            [0.0, 6.0, 0.0],
+            [0.0, 0.0, 0.0],
+        ),
+        bx(
+            Body,
+            true,
+            [0.0, 24.0],
+            [-3.0, 1.5, -1.0],
+            [6.0, 4.0, 2.0],
+            0.0,
+            [0.0, 5.0, 0.0],
+            [-20.0, 0.0, 0.0],
+        ),
+        bx(
+            Body,
+            true,
+            [0.0, 30.0],
+            [-3.0, 7.0, -2.0],
+            [6.0, 1.0, 4.0],
+            0.0,
+            [0.0, 6.0, 0.0],
+            [0.0, 0.0, 0.0],
+        ),
+        bx(
+            Body,
+            true,
+            [0.0, 35.0],
+            [-4.0, 8.0, -3.0],
+            [8.0, 2.0, 6.0],
+            0.0,
+            [0.0, 6.0, 0.0],
+            [0.0, 0.0, 0.0],
+        ),
+        bx(
+            Body,
+            true,
+            [0.0, 43.0],
+            [-5.0, 10.0, -4.5],
+            [10.0, 5.0, 9.0],
+            0.0,
+            [0.0, 6.0, 0.0],
+            [0.0, 0.0, 0.0],
+        ),
+        bx(
+            RightArm,
+            false,
+            [30.0, 12.0],
+            [-2.0, -1.0, -1.0],
+            [2.0, 8.0, 2.0],
+            0.0,
+            [-3.0, 7.0, 0.0],
+            [0.0, 0.0, 0.0],
+        ),
+        bx(
+            LeftArm,
+            false,
+            [30.0, 12.0],
+            [0.0, -1.0, -1.0],
+            [2.0, 8.0, 2.0],
+            0.0,
+            [3.0, 7.0, 0.0],
+            [0.0, 0.0, 0.0],
+        ),
+        bx(
+            RightLeg,
+            false,
+            [18.0, 12.0],
+            [-3.0, 0.0, -1.5],
+            [3.0, 9.0, 3.0],
+            0.0,
+            [0.0, 15.0, 0.0],
+            [0.0, 0.0, 0.0],
+        ),
+        bx(
+            LeftLeg,
+            false,
+            [18.0, 12.0],
+            [0.0, 0.0, -1.5],
+            [3.0, 9.0, 3.0],
+            0.0,
+            [0.0, 15.0, 0.0],
+            [0.0, 0.0, 0.0],
+        ),
+        // Three small gold pieces lying over her head (the model's flat 1x1 planes, turned flat).
+        bx(Head, true, [60.0, 3.0], [0.0, -1.0, 1.0], [1.0, 1.0, 0.0], 0.0, [1.0, -1.5, -2.0], [-92.5, 0.0, 0.0]),
+        bx(Head, true, [60.0, 3.0], [0.0, -1.0, 1.0], [1.0, 1.0, 0.0], 0.0, [0.0, -1.5, -1.0], [-92.5, 0.0, 0.0]),
+        bx(Head, true, [60.0, 3.0], [0.0, -1.0, 1.0], [1.0, 1.0, 0.0], 0.0, [2.0, -1.5, -1.0], [-92.5, 0.0, 0.0]),
+    ],
+    leg_angle: 1.4,
+    item_scale: 0.8,
+    scale: 0.85,
+};
+
+/// Satori's third eye: a 3-pixel cube on her chest (the model's 2, made bigger about its middle), hung from her body. Its front is the open 3rd
+/// Eye's eye alone, without the ball's rim and shine (`entity/satori_eye`), its other faces the
+/// eye's red.
+pub const SATORI_EYE: ModelBox = ModelBox { tex: [39.0, 19.0], offset: [1.5, 1.5, -4.5], size: [3.0, 3.0, 3.0], inflate: 0.0, pivot: [0.0, 6.0, 0.0] };
+pub const SATORI_EYE_SPRITE: &str = "alice_dolls:entity/satori_eye";
+
+/// The third eye's faces: the eye filling the front (the middle 25 pixels of its texture, a square
+/// round the eye alone), a corner of red on the rest.
+fn draw_satori_eye(draw: &mut dyn BlockEntityDrawContext, tint: u32) {
+    for (k, face) in faces_on(&SATORI_EYE, [64.0, 64.0]).into_iter().enumerate() {
+        let uv = if k == 0 { [2.0, 2.0, 14.5, 14.5] } else { [0.5, 0.5, 1.5, 1.5] };
+        draw.quad(SATORI_EYE_SPRITE, face.corners, uv, tint);
+    }
+}
+
 /// Joon (mxpbxb's Blockbench model, on Yuuka's body): her hair in two drills, her sunglasses, her
 /// hat, and her coat. Made from `JOON DOLL.bbmodel`: x the other way, y down from 24, each box
 /// hanging from the part its group is (a sleeve from the arm it is on, the glasses from the head).
@@ -1751,7 +1925,7 @@ pub fn measure(look: &Look) -> Size {
         Look::Boxes(model) => {
             for p in model.parts {
                 let rot = if p.child { p.rot } else { NO_TURN };
-                add(&p.b, rot, matches!(p.role, Head | Headwear), model.scale);
+                add(&p.b, rot, matches!(p.role, Head | Headwear), drawn_scale(model));
             }
         }
     }
@@ -1759,7 +1933,7 @@ pub fn measure(look: &Look) -> Size {
 }
 
 /// How big the case on a back is drawn: the model is a block and more tall, so it is made smaller.
-const CASE_SIZE: f32 = 0.7;
+const CASE_SIZE: f32 = 0.55;
 /// The tallest a doll is on a back: the room inside the case (18 of its pixels), a little less. A
 /// taller doll is drawn smaller to fit.
 const BACK_FIT: f32 = 17.0 / 16.0 * CASE_SIZE;
@@ -1809,11 +1983,35 @@ pub fn case_box(from: [f32; 3], to: [f32; 3], side: f32, share: f32) -> ([f32; 3
     ([x(to[2]), y(from[1]), z(from[0])], [x(from[2]), y(to[1]), z(to[0])])
 }
 
+/// Whether a box of `CASE` is one of its straps (they reach forward of the back). On a back the
+/// straps are drawn as `STRAPS` instead, laid round the body, whatever size the case is.
+fn is_strap(to: [f32; 3]) -> bool {
+    to[0] > CASE_MID[0]
+}
+
+/// How thick a strap is, in the body's pixels.
+const STRAP: f32 = 0.7;
+
+/// The straps on a back, in the body's pixels: on each side, over the shoulder (the body is 8
+/// wide, 4 deep, 12 to 24 up), down the chest to the middle of the body, and down the back into
+/// the case.
+pub fn straps() -> Vec<([f32; 3], [f32; 3])> {
+    let (lo, hi) = (18.0, 24.0 + STRAP);
+    let (back, front) = (-2.0 - STRAP, 2.0 + STRAP);
+    let mut out = Vec::new();
+    for x in [[2.5, 3.5], [-3.5, -2.5]] {
+        out.push(([x[0], hi - STRAP, back], [x[1], hi, front]));
+        out.push(([x[0], lo, front - STRAP], [x[1], hi - STRAP, front]));
+        out.push(([x[0], lo, back], [x[1], hi - STRAP, back + STRAP]));
+    }
+    out
+}
+
 /// The case drawn under `draw`'s body pose.
 fn draw_case(draw: &mut dyn BlockEntityDrawContext, side: f32, share: f32) {
-    for (from, to, glass) in CASE {
-        let (a, b) = case_box(from, to, side, share);
-        let sprite = if glass { "minecraft:block/glass" } else { "minecraft:block/black_concrete" };
+    let case = CASE.iter().filter(|(_, to, _)| !is_strap(*to)).map(|(from, to, glass)| (case_box(*from, *to, side, share), *glass));
+    for ((a, b), glass) in case.chain(straps().into_iter().map(|ab| (ab, false))) {
+        let sprite = if glass { "block/glass" } else { "block/black_concrete" };
         let face = |w: f32, h: f32| {
             let uv = if glass { [0.0, 0.0, 16.0, 16.0] } else { [0.0, 0.0, w.clamp(0.5, 16.0), h.clamp(0.5, 16.0)] };
             Some(mod_api::CubeFace::new(sprite).with_uv(uv))
@@ -1821,6 +2019,22 @@ fn draw_case(draw: &mut dyn BlockEntityDrawContext, side: f32, share: f32) {
         let (dx, dy, dz) = (b[0] - a[0], b[1] - a[1], b[2] - a[2]);
         draw.cube(a, b, [face(dx, dz), face(dx, dz), face(dx, dy), face(dx, dy), face(dz, dy), face(dz, dy)], 0xFF_FFFF);
     }
+}
+
+/// How big a player is drawn against an ordinary one (their `minecraft:scale`), told by how wide
+/// they stand: 0.6 blocks at 1.
+pub fn player_scale(host: &dyn Host, id: u32) -> f32 {
+    host.entity(id)
+        .and_then(|e| e.bounding_box(host))
+        .map(|[lo, hi]| ((hi[0] - lo[0]) / 0.6) as f32)
+        .filter(|s| s.is_finite())
+        .map_or(1.0, |s| s.clamp(0.05, 16.0))
+}
+
+/// Where the `at`th of `many` things side by side on a player's back goes, as the Backpacks mod
+/// places its backpack: how far across (blocks) and how big.
+pub fn back_share(at: usize, many: usize) -> (f32, f32) {
+    ((at as f32 - (many - 1) as f32 / 2.0) * 0.42, if many > 1 { 0.75 } else { 1.0 })
 }
 
 /// Draws a worn doll on a player's back, facing out behind them, the `i`th of `many`: `draw` at the
@@ -1833,6 +2047,7 @@ pub fn draw_worn(
     body: Option<mod_api::PartPose>,
     i: usize,
     many: usize,
+    shift: Option<(f32, f32)>,
 ) {
     let still = MobRender {
         id: u32::MAX,
@@ -1862,6 +2077,13 @@ pub fn draw_worn(
         draw.translate([pose.x / 16.0, -pose.y / 16.0, -pose.z / 16.0]);
         // The body turns about its own top, 24 pixels up.
         turn(draw, NO_TURN, [pose.x_rot.to_degrees(), pose.y_rot.to_degrees(), pose.z_rot.to_degrees()]);
+    }
+    // Beside a backpack: to her own side, made smaller about the middle of the back.
+    if let Some((across, size)) = shift {
+        let middle = [0.0, 18.0 / 16.0, -2.0 / 16.0];
+        draw.translate([across + middle[0], middle[1], middle[2]]);
+        draw.scale([size; 3]);
+        draw.translate([-middle[0], -middle[1], -middle[2]]);
     }
     // Her case on the back, and she in it, looking out of its glass.
     // One case, whoever rides in it: drawn with the first.
@@ -1961,8 +2183,9 @@ pub fn draw_model(
     };
 
     draw.push();
-    if model.scale != 1.0 {
-        draw.scale([model.scale; 3]);
+    let scale = drawn_scale(model);
+    if scale != 1.0 {
+        draw.scale([scale; 3]);
     }
     if mob.death_time > 0 {
         let tipped = ((mob.death_time as f32 + mob.partial - 1.0) / 20.0 * 1.6)
@@ -1975,6 +2198,9 @@ pub fn draw_model(
         draw.push();
         turn(draw, part.b.pivot, pose(part.role));
         drawn |= draw_box_on(draw, sprite, &part.b, model.tex, tint);
+        if part.role == Head && super::pacifier_on(mob.id) {
+            draw_pacifier(host, draw, &part.b);
+        }
         for child in model
             .parts
             .iter()
@@ -1982,8 +2208,15 @@ pub fn draw_model(
         {
             draw.push();
             turn(draw, child.b.pivot, child.rot);
+            if std::ptr::eq(model, &NITORI) && !mob.on_ground && child.b.tex == PROPELLER {
+                let spin = ((mob.age + mob.partial) * 47.0) % 360.0;
+                draw.rotate_about([0.0, 1.0, 0.0], spin, to_pose([0.0, child.b.pivot[1] + child.b.offset[1], 0.5]));
+            }
             draw_box_on(draw, sprite, &child.b, model.tex, tint);
             draw.pop();
+        }
+        if part.role == Body && std::ptr::eq(model, &SATORI) {
+            draw_satori_eye(draw, tint);
         }
         if part.role == RightArm && !held.is_empty() {
             // The hand: just past the bottom of the arm, in the middle of it.
@@ -2036,7 +2269,7 @@ mod tests {
             assert_eq!(24.0 - top, tall);
         }
         for model in [
-            &MARISA, &REIMU, &AYA, &WAKASAGI, &YUUKA, &GOLIATH, &YUKARI, &PATCHOULI, &ALICE, &JOON,
+            &MARISA, &REIMU, &AYA, &WAKASAGI, &YUUKA, &GOLIATH, &YUKARI, &PATCHOULI, &ALICE, &JOON, &SATORI,
         ] {
             for child in model.parts.iter().filter(|p| p.child) {
                 assert!(
@@ -2066,7 +2299,12 @@ mod tests {
     #[test]
     fn the_case_rides_behind_the_back_with_its_glass_outermost() {
         for (side, share) in [(0.0, 1.0), (0.0, CASE_SIZE)] {
-            let boxes: Vec<_> = CASE.iter().map(|(f, t, g)| (case_box(*f, *t, side, share), *g)).collect();
+            let boxes: Vec<_> = CASE
+                .iter()
+                .filter(|(_, t, _)| !is_strap(*t))
+                .map(|(f, t, g)| (case_box(*f, *t, side, share), *g))
+                .chain(straps().into_iter().map(|ab| (ab, false)))
+                .collect();
             assert!(boxes.iter().all(|((a, b), _)| a[2] < b[2] && a[0] < b[0] && a[1] < b[1]));
             // The case itself behind the back; only the straps come forward.
             let case = boxes.iter().filter(|((a, _), _)| a[2] < -2.0 - 1e-4);
@@ -2193,6 +2431,9 @@ pub static EIRIN: Model = Model {
 
 /// Nitori (mxpbxb's model): her twin tails, hair clips and the key on top part of her head, her
 /// cap on her hat layer, her backpack on her back. A tenth smaller than the others.
+/// Her propeller blade's texture corner: it spins while she is off the ground.
+const PROPELLER: [f32; 2] = [22.0, 35.0];
+
 pub static NITORI: Model = Model {
     tex: [64.0, 64.0],
     parts: &[

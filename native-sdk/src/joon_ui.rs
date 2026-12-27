@@ -678,8 +678,36 @@ fn item(host: &dyn ClientHost, d: &mut dyn DrawContext, s: &Shown, x: f32, y: f3
     d.gui_draw_item_with(&stack, [x, y], None);
     if inside([x, y, 16.0, 16.0], mouse) {
         let name = host.hover_name(&stack);
-        *tip = Some(if s.1 > 1 { format!("{name} x{}", s.1) } else { name });
+        let line = if s.1 > 1 { format!("{name} x{}", s.1) } else { name };
+        *tip = Some(format!("{line}\n{}", worth_line(&s.0, s.1)));
     }
+}
+
+/// What `count` of `id` are worth and how rare they are, for the trade screen.
+fn worth_line(id: &str, count: u32) -> String {
+    let w = crate::value::worth(id);
+    let total = w.coins * count as f32;
+    let coins = if total <= 0.0 {
+        "Worthless".to_owned()
+    } else if total < 1.0 {
+        format!("Worth {total:.2} coins")
+    } else if total < 10.0 {
+        format!("Worth {total:.1} coins")
+    } else {
+        format!("Worth {total:.0} coins")
+    };
+    let made = match (w.renewable, w.craftable) {
+        (true, true) => "renewable, craftable",
+        (true, false) => "renewable",
+        (false, true) => "finite, craftable",
+        (false, false) => "finite",
+    };
+    let small = if crate::value::counts_alone(id) {
+        String::new()
+    } else {
+        format!("\nSmall change: counts as wealth from {:.0} coins of it", crate::value::COUNTS_FROM)
+    };
+    format!("{coins} · {} ({made}){small}", w.rarity())
 }
 
 /// `item`, and under the mouse what an enchanted book in it holds, after its name.
@@ -687,7 +715,9 @@ fn item(host: &dyn ClientHost, d: &mut dyn DrawContext, s: &Shown, x: f32, y: f3
 fn noted_item(host: &dyn ClientHost, d: &mut dyn DrawContext, s: &Shown, note: &str, x: f32, y: f32, mouse: [f32; 2], tip: &mut Option<String>) {
     item(host, d, s, x, y, mouse, tip);
     if s.is_some() && !note.is_empty() && inside([x, y, 16.0, 16.0], mouse) {
-        *tip = Some(format!("{}: {note}", tip.take().unwrap_or_default()));
+        let t = tip.take().unwrap_or_default();
+        let (first, rest) = t.split_once('\n').unwrap_or((&t, ""));
+        *tip = Some(if rest.is_empty() { format!("{first}: {note}") } else { format!("{first}: {note}\n{rest}") });
     }
 }
 
@@ -802,7 +832,8 @@ pub(crate) fn draw(host: &dyn ClientHost, d: &mut dyn DrawContext, window: Rect,
         }
     }
     if let Some(tip) = tip {
-        let _ = d.gui_tooltip(&[Text::literal(tip)], mouse);
+        let lines: Vec<Text> = tip.lines().map(|l| Text::literal(l.to_owned())).collect();
+        let _ = d.gui_tooltip(&lines, mouse);
     }
 }
 
@@ -948,7 +979,9 @@ fn draw_trades(host: &dyn ClientHost, d: &mut dyn DrawContext, v: &JoonView, o: 
             let shown = Some((id.clone(), 1));
             item(host, d, &shown, r[0] + 1.0, r[1] + 1.0, mouse, tip);
             if inside(r, mouse) {
-                *tip = Some(format!("{} ({id})", tip.take().unwrap_or_default()));
+                let t = tip.take().unwrap_or_default();
+                let (first, rest) = t.split_once('\n').unwrap_or((&t, ""));
+                *tip = Some(if rest.is_empty() { format!("{first} ({id})") } else { format!("{first} ({id})\n{rest}") });
             }
         }
         scrollbar(d, [o[0] + 172.0, o[1] + 150.0, 3.0, 18.0 * FOUND_ROWS as f32], s.top, s.found.len().div_ceil(9), FOUND_ROWS);

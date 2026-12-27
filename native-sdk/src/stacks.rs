@@ -80,7 +80,7 @@ impl DollStack {
         ItemStack::from_nbt(host, &self.encode())
     }
 
-    fn decode(tag: &Tag) -> Option<Self> {
+    pub(crate) fn decode(tag: &Tag) -> Option<Self> {
         let Tag::String(id) = tag.get("id")? else {
             return None;
         };

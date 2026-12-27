@@ -2,6 +2,7 @@
   "sources": [
     {"type": "single", "resource": "thkaguyamod:entity/shot/light"},
     {"type": "single", "resource": "thkaguyamod:entity/shot/small"},
-    {"type": "single", "resource": "thkaguyamod:entity/shot/talisman"}
+    {"type": "single", "resource": "thkaguyamod:entity/shot/talisman"},
+    {"type": "single", "resource": "alice_dolls_native:entity/tlm_shanghai"}
   ]
 }

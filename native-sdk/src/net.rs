@@ -16,6 +16,8 @@ pub const SCROLL: &str = "alice_dolls_native:scroll";
 pub const ENDER: &str = "alice_dolls_native:ender";
 /// Client to server: a button of a doll's menu or filter screen was clicked: [button, shift, right].
 pub const PANEL: &str = "alice_dolls_native:panel";
+/// A doll's name, typed over her menu (client to server).
+pub const NAME: &str = "alice_dolls_native:name";
 /// Server to client: ask Yukari Gaps for the travel screen from this Yukari Doll (her id, u32 LE).
 pub const GAPS: &str = "alice_dolls_native:gaps";
 /// Yukari Gaps' own request for that, which the client sends on.
@@ -27,6 +29,7 @@ pub const BIG_CLICK: &str = "alice_dolls_native:big_click";
 pub const WORN: &str = "alice_dolls_native:worn";
 /// From a client: the key that opens the storage doll on its player's back.
 pub const OPEN_BACK: &str = "alice_dolls_native:open_back";
+pub const TEND: &str = "alice_dolls_native:wa";
 
 /// Joon's screen: what it shows (sent when it opens or changes; empty when it closes).
 pub const JOON: &str = "alice_dolls_native:joon";
@@ -40,8 +43,13 @@ pub const NITORI_FE: &str = "alice_dolls_native:nitori_fe";
 pub const NITORI_JOBS: &str = "alice_dolls_native:nitori_jobs";
 /// To a player driving a doll with a Remote Controller: what they drive (empty: no more).
 pub const REMOTE: &str = "alice_dolls_native:remote";
+pub const POSSESS: &str = "alice_dolls_native:possess";
 /// From them, each tick: their keys and look.
 pub const REMOTE_INPUT: &str = "alice_dolls_native:remote_input";
+/// To a client: Satori's screen (`SatoriView`), or empty for none.
+pub const SATORI: &str = "alice_dolls_native:satori";
+/// From a client: what was asked of Satori on her screen (`SatoriAct`).
+pub const SATORI_ACT: &str = "alice_dolls_native:satori_act";
 /// The most blocks one message carries, and the bytes they may take.
 pub const MAX_JOBS: usize = 256;
 const MAX_JOB_BYTES: usize = 24_000;
@@ -50,6 +58,10 @@ const MAX_JOB_BYTES: usize = 24_000;
 pub const MAX_SHOTS: usize = 400;
 pub const MAX_BEAMS: usize = 64;
 const MAX_IDS: usize = 512;
+/// The most doll names one message carries, and the most bytes of each: a full message stays
+/// within what one may carry.
+pub const MAX_NAMES: usize = 16;
+pub const NAME_BYTES: usize = 32;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Fx {
@@ -60,9 +72,17 @@ pub struct Fx {
     pub missions: Vec<u32>,
     /// Each doll near: its id, favour level, points into it, points it takes, health and max health.
     pub favour: Vec<(u32, u32, u32, u32, u32, u32)>,
+    /// Each named doll near: its id and the name its owner gave it.
+    pub names: Vec<(u32, String)>,
+    /// Each doll near in a Pacifier: how many forms back she looks (0 her own) and whether the
+    /// pacifier is drawn on her.
+    pub looks: Vec<(u32, u8, bool)>,
 }
 
-const VERSION: u8 = 2;
+const VERSION: u8 = 4;
+
+/// The most dolls in a Pacifier one message tells of.
+const MAX_LOOKS: usize = 12;
 
 struct Writer(Vec<u8>);
 
@@ -167,6 +187,22 @@ pub fn encode_fx(fx: &Fx) -> Vec<u8> {
         w.u32(health);
         w.u32(max);
     }
+    let names = &fx.names[..fx.names.len().min(MAX_NAMES)];
+    w.u16(names.len());
+    for (id, name) in names {
+        let mut end = name.len().min(NAME_BYTES);
+        while !name.is_char_boundary(end) {
+            end -= 1;
+        }
+        w.u32(*id);
+        w.str(&name[..end]);
+    }
+    let looks = &fx.looks[..fx.looks.len().min(MAX_LOOKS)];
+    w.u16(looks.len());
+    for &(id, back, drawn) in looks {
+        w.u32(id);
+        w.u8(back.min(0x7F) | if drawn { 0x80 } else { 0 });
+    }
     w.0
 }
 
@@ -193,6 +229,14 @@ pub fn decode_fx(data: &[u8]) -> Option<Fx> {
     }
     for _ in 0..r.count(MAX_IDS)? {
         fx.favour.push((r.u32()?, r.u32()?, r.u32()?, r.u32()?, r.u32()?, r.u32()?));
+    }
+    for _ in 0..r.count(MAX_NAMES)? {
+        fx.names.push((r.u32()?, r.str()?.chars().take(NAME_BYTES).collect()));
+    }
+    for _ in 0..r.count(MAX_LOOKS)? {
+        let id = r.u32()?;
+        let b = r.u8()?;
+        fx.looks.push((id, b & 0x7F, b & 0x80 != 0));
     }
     r.0.is_empty().then_some(fx)
 }
@@ -587,6 +631,8 @@ pub struct Remote {
     /// She has a Camera Extension: they see through her.
     pub camera: bool,
     pub fe: u32,
+    /// What her battery holds at most.
+    pub fe_max: u32,
     /// The slot of her row she builds from.
     pub slot: u8,
     pub row: Vec<Shown>,
@@ -620,6 +666,7 @@ pub fn encode_remote(v: Option<&Remote>) -> Vec<u8> {
     let (pe, max) = v.pe.unwrap_or((0, 0));
     w.u8(pe);
     w.u8(max);
+    w.u32(v.fe_max);
     w.0
 }
 
@@ -637,7 +684,8 @@ pub fn decode_remote(data: &[u8]) -> Result<Option<Remote>, ()> {
         let (ack, fly) = (r.u16()? as u16, r.u8()? != 0);
         let (pe, max) = (r.u8()?, r.u8()?);
         let pe = (max > 0).then_some((pe, max));
-        Some(Remote { id, camera, fe, slot, row, eye, ack, fly, pe })
+        let fe_max = r.u32().unwrap_or(crate::goals::NITORI_FE);
+        Some(Remote { id, camera, fe, fe_max, slot, row, eye, ack, fly, pe })
     };
     read().map(Some).ok_or(())
 }
@@ -645,30 +693,36 @@ pub fn decode_remote(data: &[u8]) -> Result<Option<Remote>, ()> {
 /// A driver's keys and look, one tick's.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RemoteInput {
-    /// -1 to 1: forward, and to the left.
     pub forward: i8,
     pub left: i8,
     pub jump: bool,
-    pub mine: bool,
+    /// Sprinting, and sneaking (crouched on the ground, sinking while flying).
+    pub sprint: bool,
+    pub sneak: bool,
     pub place: bool,
     pub leave: bool,
     /// Slots the mouse wheel moved along her row.
     pub turn: i8,
+    /// A slot of her row picked with a number key, 1 to 9; 0 for none.
+    pub pick: u8,
     pub yaw: f32,
     pub pitch: f32,
     /// Counts each tick's input, so the client knows which the server has used.
     pub seq: u16,
-    /// Flying, and sinking (the sprint key) while flying.
+    /// Flying, and sinking (the sneak key) while flying.
     pub fly: bool,
     pub down: bool,
+    /// The inventory key, in her: her menu.
+    pub menu: bool,
 }
 
 pub fn encode_remote_input(i: &RemoteInput) -> Vec<u8> {
     let mut w = Writer(Vec::new());
     w.u8(i.forward as u8);
     w.u8(i.left as u8);
-    w.u8([i.jump, i.mine, i.place, i.leave, i.fly, i.down].iter().enumerate().map(|(k, b)| u8::from(*b) << k).sum());
+    w.u8([i.jump, i.sprint, i.place, i.leave, i.fly, i.down, i.sneak, i.menu].iter().enumerate().map(|(k, b)| u8::from(*b) << k).sum());
     w.u8(i.turn as u8);
+    w.u8(i.pick);
     w.f32(i.yaw);
     w.f32(i.pitch);
     w.u16(i.seq as usize);
@@ -681,6 +735,7 @@ pub fn decode_remote_input(data: &[u8]) -> Option<RemoteInput> {
     let (forward, left) = ((r.u8()? as i8).clamp(-1, 1), (r.u8()? as i8).clamp(-1, 1));
     let keys = r.u8()?;
     let turn = (r.u8()? as i8).clamp(-9, 9);
+    let pick = r.u8()?.min(9);
     let (yaw, pitch) = (r.f32()?, r.f32()?);
     let seq = r.u16()? as u16;
     if !r.0.is_empty() || !yaw.is_finite() || !pitch.is_finite() {
@@ -691,12 +746,15 @@ pub fn decode_remote_input(data: &[u8]) -> Option<RemoteInput> {
         forward,
         left,
         jump: key(0),
-        mine: key(1),
+        sprint: key(1),
         place: key(2),
         leave: key(3),
         fly: key(4),
         down: key(5),
+        sneak: key(6),
+        menu: key(7),
         turn,
+        pick,
         yaw: yaw.rem_euclid(360.0),
         pitch: pitch.clamp(-90.0, 90.0),
         seq,
@@ -773,6 +831,8 @@ mod tests {
             riders: vec![3, 9],
             missions: vec![11],
             favour: vec![(7, 2, 125, 306, 41, 72), (3, 0, 0, 100, 30, 30)],
+            names: vec![(7, "Bob".into()), (3, "Shanghai ✿".into())],
+            looks: vec![(7, 1, true), (3, 0, false), (9, 2, true)],
         };
         assert_eq!(decode_fx(&encode_fx(&fx)), Some(fx));
         assert_eq!(decode_fx(&encode_fx(&Fx::default())), Some(Fx::default()));
@@ -787,11 +847,14 @@ mod tests {
             riders: vec![1; 50],
             missions: vec![1; 10],
             favour: vec![(1, 1, 1, 1, 1, 1); 200],
+            names: vec![(1, "x".repeat(32)); 200],
+            looks: vec![(1, 2, true); 200],
         };
         let bytes = encode_fx(&fx);
         assert!(bytes.len() <= 30_000, "{}", bytes.len());
         let back = decode_fx(&bytes).unwrap();
         assert_eq!((back.shots.len(), back.beams.len()), (MAX_SHOTS, MAX_BEAMS));
+        assert_eq!(back.names.len(), MAX_NAMES);
     }
 
     #[test]
@@ -890,11 +953,11 @@ mod tests {
 
     #[test]
     fn a_driver_and_their_doll_survive_the_wire() {
-        let v = Remote { id: 9, camera: true, fe: 4200, slot: 3, row: vec![None, Some(("minecraft:stone".into(), 12))], eye: [1.5, 64.25, -3.0], ack: 65535, fly: true, pe: Some((3, 10)) };
+        let v = Remote { id: 9, camera: true, fe: 4200, fe_max: 10_000, slot: 3, row: vec![None, Some(("minecraft:stone".into(), 12))], eye: [1.5, 64.25, -3.0], ack: 65535, fly: true, pe: Some((3, 10)) };
         assert_eq!(decode_remote(&encode_remote(Some(&v))), Ok(Some(v)));
         assert_eq!(decode_remote(&encode_remote(None)), Ok(None));
         assert_eq!(decode_remote(&[1, 2]), Err(()));
-        let i = RemoteInput { forward: -1, left: 1, jump: true, mine: false, place: true, leave: false, turn: -2, yaw: 90.0, pitch: -30.0, seq: 40_000, fly: true, down: true };
+        let i = RemoteInput { forward: -1, left: 1, jump: true, sprint: true, sneak: true, pick: 7, place: true, menu: true, leave: false, turn: -2, yaw: 90.0, pitch: -30.0, seq: 40_000, fly: true, down: true };
         assert_eq!(decode_remote_input(&encode_remote_input(&i)), Some(i));
         // No client pushes her past a walk, or looks nowhere.
         let fast = RemoteInput { forward: 100, left: -100, turn: 100, pitch: 500.0, ..i };
@@ -903,3 +966,137 @@ mod tests {
         assert_eq!(decode_remote_input(&encode_remote_input(&RemoteInput { yaw: f32::NAN, ..i })), None);
     }
 }
+
+// ---- Satori ----
+
+/// The most names of one kind Satori's screen is sent (structures, biomes or players).
+pub const MAX_SATORI: usize = 4096;
+
+/// Satori's screen: what she can look for, and who she can read.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SatoriView {
+    pub structures: Vec<String>,
+    pub biomes: Vec<String>,
+    /// Everyone else on the server: uuid and name.
+    pub players: Vec<(u128, String)>,
+    /// She is on her owner's head, so she reads minds: where a player is.
+    pub on_head: bool,
+}
+
+pub fn encode_satori(v: Option<&SatoriView>) -> Vec<u8> {
+    let mut w = Writer(Vec::new());
+    let Some(v) = v else { return w.0 };
+    w.u8(u8::from(v.on_head));
+    for list in [&v.structures, &v.biomes] {
+        let list = &list[..list.len().min(MAX_SATORI)];
+        w.u16(list.len());
+        list.iter().for_each(|s| w.str(s));
+    }
+    let players = &v.players[..v.players.len().min(MAX_SATORI)];
+    w.u16(players.len());
+    for (uuid, name) in players {
+        w.0.extend_from_slice(&uuid.to_le_bytes());
+        w.str(name);
+    }
+    w.0
+}
+
+/// The screen, or None for a closed one; Err for a message that doesn't read.
+pub fn decode_satori(data: &[u8]) -> Result<Option<SatoriView>, ()> {
+    if data.is_empty() {
+        return Ok(None);
+    }
+    let mut r = Reader(data);
+    let read = |r: &mut Reader<'_>| -> Option<SatoriView> {
+        let on_head = r.u8()? != 0;
+        let mut lists = [Vec::new(), Vec::new()];
+        for list in &mut lists {
+            let n = r.count(MAX_SATORI)?;
+            for _ in 0..n {
+                list.push(r.str()?);
+            }
+        }
+        let n = r.count(MAX_SATORI)?;
+        let mut players = Vec::with_capacity(n);
+        for _ in 0..n {
+            players.push((u128::from_le_bytes(r.take::<16>()?), r.str()?));
+        }
+        let [structures, biomes] = lists;
+        Some(SatoriView { structures, biomes, players, on_head })
+    };
+    read(&mut r).map(Some).ok_or(())
+}
+
+/// What a client asked of Satori.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SatoriAct {
+    Structure(String),
+    Biome(String),
+    Player(u128),
+    Close,
+}
+
+pub fn encode_satori_act(a: &SatoriAct) -> Vec<u8> {
+    let mut w = Writer(Vec::new());
+    match a {
+        SatoriAct::Structure(id) => {
+            w.u8(0);
+            w.str(id);
+        }
+        SatoriAct::Biome(id) => {
+            w.u8(1);
+            w.str(id);
+        }
+        SatoriAct::Player(uuid) => {
+            w.u8(2);
+            w.0.extend_from_slice(&uuid.to_le_bytes());
+        }
+        SatoriAct::Close => w.u8(3),
+    }
+    w.0
+}
+
+pub fn decode_satori_act(data: &[u8]) -> Option<SatoriAct> {
+    let mut r = Reader(data);
+    let a = match r.u8()? {
+        0 => SatoriAct::Structure(r.str().filter(|s| s.len() <= 256)?),
+        1 => SatoriAct::Biome(r.str().filter(|s| s.len() <= 256)?),
+        2 => SatoriAct::Player(u128::from_le_bytes(r.take::<16>()?)),
+        3 => SatoriAct::Close,
+        _ => return None,
+    };
+    r.0.is_empty().then_some(a)
+}
+
+#[cfg(test)]
+mod satori_tests {
+    use super::*;
+
+    #[test]
+    fn satori_messages_read_back() {
+        let v = SatoriView {
+            structures: vec!["minecraft:village_plains".into()],
+            biomes: vec!["minecraft:plains".into(), "minecraft:desert".into()],
+            players: vec![(7, "Koishi".into())],
+            on_head: true,
+        };
+        assert_eq!(decode_satori(&encode_satori(Some(&v))), Ok(Some(v)));
+        assert_eq!(decode_satori(&encode_satori(None)), Ok(None));
+        for a in [SatoriAct::Structure("minecraft:stronghold".into()), SatoriAct::Biome("#minecraft:is_ocean".into()), SatoriAct::Player(9), SatoriAct::Close] {
+            assert_eq!(decode_satori_act(&encode_satori_act(&a)), Some(a));
+        }
+        assert_eq!(decode_satori_act(&[9]), None);
+    }
+}
+
+pub const TEND_VIEW: &str = "alice_dolls_native:wv";
+pub const TEND_ACT: &str = "alice_dolls_native:wc";
+pub const TEND_PE: &str = "alice_dolls_native:wp";
+pub const TEND_STANCE: &str = "alice_dolls_native:ws";
+/// Who of those wearing her flies an assault boost now: sent the tick it changes.
+pub const TEND_GLIDE: &str = "alice_dolls_native:wg";
+pub const TEND_FIRE: &str = "alice_dolls_native:wf";
+/// From her wearer: what a tick of her flight cost (`tend_flight::Spent`).
+pub const TEND_FLY: &str = "alice_dolls_native:wy";
+/// To her wearer: their assault boost's kick landed, and it ended.
+pub const KICK_B: &str = "alice_dolls_native:kick_b";

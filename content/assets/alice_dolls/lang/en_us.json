@@ -35,8 +35,6 @@
   "item.alice_dolls.nimble_fabric.tip": "The doll dodges shots by teleporting.",
   "item.alice_dolls.item_magnet_bauble": "Item Magnet",
   "item.alice_dolls.item_magnet_bauble.tip": "The doll picks up items from farther away.",
-  "item.alice_dolls.mute_bauble": "Mute Bauble",
-  "item.alice_dolls.mute_bauble.tip": "The doll keeps quiet in chat.",
   "item.alice_dolls.ultramarine_orb_elixir": "Ultramarine Orb Elixir",
   "item.alice_dolls.ultramarine_orb_elixir.tip": "Brings the doll back once at full health, then is used up.",
   "subtitles.alice_dolls.guignol_visit": "The Grand Guignol visits",
@@ -46,5 +44,10 @@
   "item.alice_dolls.joon_doll": "Joon Doll",
   "item.alice_dolls.eirin_doll": "Eirin Doll",
   "entity.alice_dolls.doll": "Doll",
-  "item.alice_dolls.nitori_doll": "Nitori Doll"
+  "item.alice_dolls.nitori_doll": "Nitori Doll",
+  "item.alice_dolls.satori_doll": "Satori Doll",
+  "item.alice_dolls.alice_lance": "Alice's Lance",
+  "item.alice_dolls.pacifier": "Pacifier",
+  "item.alice_dolls.pacifier.tip": "Lets an evolved doll take an earlier form and keep its level.",
+  "item.alice_dolls.ooedo_chip": "Ooedo Chip"
 }

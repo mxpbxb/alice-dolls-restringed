@@ -24,7 +24,6 @@ const ANCHOR: usize = 1;
 const INVENTORY: usize = 2;
 const WORK: usize = 3;
 const XP: usize = 4;
-const CHAT: usize = 5;
 const LOVE: usize = 6;
 const OWN: usize = 7;
 const PICK_UP: usize = 8;
@@ -34,6 +33,7 @@ const FOLLOW: usize = 11;
 const ENDER: usize = 12;
 const FILTER: usize = 13;
 const COLLECT: usize = 14;
+const FORM: usize = 15;
 /// The menu's buttons: its first two rows.
 const MENU_BUTTONS: usize = 18;
 
@@ -69,6 +69,11 @@ pub(crate) fn take_clicks() -> Vec<(u128, usize, bool, bool)> {
 }
 
 /// The menu `player` has open: its window and doll.
+/// Who has doll `doll`'s menu open.
+pub(crate) fn viewer(doll: u32) -> Option<u128> {
+    OPEN.lock().ok()?.iter().find(|(_, (_, d))| *d == doll).map(|(p, _)| *p)
+}
+
 pub(crate) fn open_of(player: u128) -> Option<(i32, u32)> {
     OPEN.lock().ok()?.get(&player).copied()
 }
@@ -141,7 +146,9 @@ fn buttons(host: &dyn ServerHost, id: u32, data: &DollData) -> Vec<Option<ItemSt
     let doll = crate::doll_of(host, id);
     let name = doll.map_or("Doll", |d| d.name);
     let mut row = vec![named("minecraft:gray_stained_glass_pane", " "); MENU_BUTTONS];
-    row[MODE] = named(mode_icon(data.mode), &format!("{} (click: next)", crate::mode_name(data.mode)));
+    if !crate::follow_only(name) {
+        row[MODE] = named(mode_icon(data.mode), &format!("{} (click: next)", crate::mode_name(data.mode)));
+    }
     let nearest = where_is(host, id).and_then(|(dim, at)| crate::nearest_anchor(&dim, data.owner, at));
     let anchor = match (data.anchor, nearest) {
         (Some(now), Some(near)) if now == near => format!("Anchored at {}", place(now)),
@@ -159,14 +166,20 @@ fn buttons(host: &dyn ServerHost, id: u32, data: &DollData) -> Vec<Option<ItemSt
         "minecraft:experience_bottle",
         &if data.xp > 0 { format!("Experience: {} points (click to take)", data.xp) } else { "Experience: none".to_owned() },
     );
-    row[CHAT] = named("minecraft:book", &format!("Chat level: {} (click: next)", data.chat_level));
     let (level, into, need) = crate::favour_level(data.favour);
     row[LOVE] = named("minecraft:poppy", &format!("Love level {level} ({into}/{need})"));
     match name {
         goals::ALICE => row[OWN] = named("minecraft:string", "Your other dolls"),
         goals::YUKARI => row[OWN] = named("minecraft:ender_pearl", "Gaps: the travel screen"),
         goals::JOON => row[OWN] = named("minecraft:emerald", "Her trades"),
+        goals::SATORI => row[OWN] = named("minecraft:spyglass", "Her search: structures, biomes and players"),
         _ => {}
+    }
+    let earlier = crate::earlier_forms(name);
+    if crate::wears_pacifier(data) && !earlier.is_empty() {
+        let shown = crate::pacified_form(name, data).unwrap_or(name);
+        let icon = crate::doll_named(shown).map_or(crate::ANCHOR, |d| d.item);
+        row[FORM] = named(icon, &format!("Pacifier: looks like {shown} (click: next form)"));
     }
     row[PICK_UP] = named(doll.map_or(crate::ANCHOR, |d| d.item), &format!("Pick up {name}"));
     row[DEPOSIT] = if data.no_deposit {
@@ -222,8 +235,9 @@ impl Mod {
         }
         let name = crate::doll_of(host, id).map_or("Doll", |d| d.name);
         doll_menu::set_buttons(id, buttons(host, id, &data));
-        let title = Text::literal(format!("{name}{TITLE_END}"));
-        let Some(window) = doll_menu::open_panel(host, player, id, title, name == goals::JOON) else { return };
+        // Her name, if she has one, is in the title: the client's name box starts from it.
+        let title = Text::literal(format!("{}{TITLE_END}", crate::titled(name, &data.nickname)));
+        let Some(window) = doll_menu::open_panel(host, player, id, title, false) else { return };
         OPEN.lock().ok().map(|mut o| o.insert(player, (window, id)));
     }
 
@@ -247,8 +261,8 @@ impl Mod {
         let Some(p) = view(host, player) else { return };
         let name = crate::doll_of(host, id).map_or("Doll", |d| d.name);
         match slot {
-            MODE => {
-                data.mode = crate::next_mode_of(name, data.mode);
+            MODE if !crate::follow_only(name) => {
+                data.mode = crate::next_mode_of(goals::acts_as(id).unwrap_or(name), data.mode);
                 if data.mode == goals::PATROL
                     && let Some((dim, at)) = where_is(host, id)
                 {
@@ -283,13 +297,22 @@ impl Mod {
                 host.give_experience(player, xp);
                 crate::say(host, id, &data, 1, &format!("Here are {xp} experience points"));
             }
-            CHAT => {
-                data.chat_level = (data.chat_level + 1) % 4;
-                crate::click(host, id);
-            }
             OWN if name == goals::ALICE => {
                 close(host);
                 crate::PENDING_ALICE.lock().ok().map(|mut q| q.push((player, id)));
+                return;
+            }
+            FORM if crate::wears_pacifier(&data) && !crate::earlier_forms(name).is_empty() => {
+                let forms: Vec<&str> = std::iter::once("").chain(crate::earlier_forms(name)).collect();
+                let now = forms.iter().position(|f| *f == data.form).unwrap_or(0);
+                data.form = forms[(now + 1) % forms.len()].to_owned();
+                let shown = if data.form.is_empty() { name } else { data.form.as_str() };
+                crate::say(host, id, &data, 1, &format!("Now I look like {shown}"));
+                crate::click(host, id);
+            }
+            OWN if name == goals::SATORI => {
+                close(host);
+                crate::satori::used(player);
                 return;
             }
             OWN if name == goals::YUKARI => {
@@ -350,7 +373,7 @@ impl Mod {
         crate::tell_state(id, &data);
         doll_menu::set_buttons(id, buttons(host, id, &data));
         let _ = DOLL.set(host, holder, data);
-        doll_menu::refresh_panel(host, player, id, window, name == goals::JOON);
+        doll_menu::refresh_panel(host, player, id, window, false);
         crate::player_sound(host, &p.dimension, "minecraft:ui.button.click", p.position, 0.4, 1.2);
     }
 }
@@ -384,6 +407,10 @@ pub(crate) fn draw_maid(host: &dyn mod_api::ClientHost, draw: &mut dyn mod_api::
     gui.inventory_slots(8.0, 31.0 + 18.0 * rows as f32);
     // The menu's last row is its chip slots: a chip's outline in each, drawn under what is in
     // them, so it shows in the empty ones, as the armour slots have theirs.
+    if buttons == MENU_BUTTONS && title.starts_with(goals::NITORI) {
+        let fe = crate::client_nitori_fe();
+        crate::nitori_power(draw, screen.rect, screen.mouse, Some(MENU_BUTTONS + goals::bauble_slot_cell(crate::NITORI_BATTERY)), fe);
+    }
     if buttons == MENU_BUTTONS {
         for i in chip_slots(rows) {
             let (sx, sy) = (x + 8.0 + 18.0 * (i % 9) as f32, y + 18.0 + 18.0 * (i / 9) as f32);

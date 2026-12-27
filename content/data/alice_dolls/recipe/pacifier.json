@@ -1,0 +1,17 @@
+{
+ "type": "minecraft:crafting_shaped",
+ "category": "misc",
+ "pattern": [
+  " Y ",
+  "BCB",
+  " B "
+ ],
+ "key": {
+  "Y": "minecraft:yellow_dye",
+  "B": "minecraft:blue_dye",
+  "C": "alice_dolls:doll_core"
+ },
+ "result": {
+  "id": "alice_dolls:pacifier"
+ }
+}

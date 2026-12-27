@@ -31,6 +31,7 @@ pub const ALICE: &str = "Alice Doll";
 pub const JOON: &str = "Joon Doll";
 pub const EIRIN: &str = "Eirin Doll";
 pub const NITORI: &str = "Nitori Doll";
+pub const SATORI: &str = "Satori Doll";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -611,18 +612,41 @@ pub static GOALS_FORM: LazyLock<Mutex<HashMap<u32, String>>> = LazyLock::new(Def
 /// The mobs a Goliath struck: which Goliath, and when it last did.
 pub static GOLIATH_STRUCK: LazyLock<Mutex<HashMap<u32, (u32, std::time::Instant)>>> = LazyLock::new(Default::default);
 
-/// Goliath `goliath` struck mob `mob`.
+/// The mobs a Goliath struck that let it be (two in three): no second roll for half a minute.
+pub static GOLIATH_SPARED: LazyLock<Mutex<HashMap<u32, std::time::Instant>>> = LazyLock::new(Default::default);
+
+/// Goliath `goliath` struck mob `mob`: one time in three the mob turns on it.
 pub fn goliath_struck(mob: u32, goliath: u32) {
+    let roll = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos()) % 3 == 0;
+    goliath_struck_rolled(mob, goliath, roll);
+}
+
+pub fn goliath_struck_rolled(mob: u32, goliath: u32, turns: bool) {
+    let known = GOLIATH_STRUCK.lock().is_ok_and(|s| s.get(&mob).is_some_and(|(_, at)| at.elapsed() < GRUDGE));
+    let spared = GOLIATH_SPARED.lock().is_ok_and(|s| s.get(&mob).is_some_and(|at| at.elapsed() < GRUDGE));
+    if !known && spared {
+        return;
+    }
+    if !known && !turns {
+        if let Ok(mut s) = GOLIATH_SPARED.lock() {
+            s.retain(|_, at| at.elapsed() < GRUDGE);
+            s.insert(mob, std::time::Instant::now());
+        }
+        return;
+    }
     if let Ok(mut s) = GOLIATH_STRUCK.lock() {
         s.retain(|_, (_, at)| at.elapsed() < GRUDGE);
         s.insert(mob, (goliath, std::time::Instant::now()));
     }
 }
 
-/// The Goliath that struck mob `mob` in the last half minute.
+/// The Goliath that struck mob `mob` in the last half minute, if the mob turned on it.
 pub fn goliath_foe(mob: u32) -> Option<u32> {
     GOLIATH_STRUCK.lock().ok()?.get(&mob).filter(|(_, at)| at.elapsed() < GRUDGE).map(|(g, _)| *g)
 }
+
+/// The dolls about with a fight of their own.
+pub static FIGHTER_IDS: LazyLock<Mutex<HashSet<u32>>> = LazyLock::new(Default::default);
 
 /// A Goliath below half its health hits twice as hard.
 pub fn goliath_fury(health: f32, max: f32) -> f32 {
@@ -717,6 +741,23 @@ pub static DOLL_GRUDGES: LazyLock<Mutex<HashMap<u32, (Foe, std::time::Instant)>>
 pub static OWNER_GRUDGES: LazyLock<Mutex<HashMap<u128, (Foe, std::time::Instant)>>> = LazyLock::new(Default::default);
 
 /// Doll `doll` was hurt by `foe` (never its own owner: the api crate leaves those out).
+/// The dolls set to fight everything about them, wherever they are.
+pub static HOSTILE: LazyLock<Mutex<HashSet<u32>>> = LazyLock::new(Default::default);
+
+pub fn set_hostile(doll: u32, on: bool) {
+    if let Ok(mut h) = HOSTILE.lock() {
+        if on {
+            h.insert(doll);
+        } else {
+            h.remove(&doll);
+        }
+    }
+}
+
+pub fn is_hostile(doll: u32) -> bool {
+    HOSTILE.lock().is_ok_and(|h| h.contains(&doll))
+}
+
 pub fn doll_hurt_by(doll: u32, foe: Foe) {
     if let Ok(mut g) = DOLL_GRUDGES.lock() {
         g.insert(doll, (foe, std::time::Instant::now()));
@@ -768,12 +809,12 @@ pub fn same_owner(first: u32, second: u32) -> bool {
 pub fn grudges_of(id: u32, owner: u128) -> Vec<Foe> {
     let fresh = |(f, at): &(Foe, std::time::Instant)| (at.elapsed() < GRUDGE).then_some(*f);
     let mut out = Vec::new();
-    if let Some(f) = DOLL_GRUDGES.lock().ok().and_then(|g| g.get(&id).and_then(fresh)) {
-        out.push(f);
-    }
     if owner != 0
         && let Some(f) = OWNER_GRUDGES.lock().ok().and_then(|g| g.get(&owner).and_then(fresh))
     {
+        out.push(f);
+    }
+    if let Some(f) = DOLL_GRUDGES.lock().ok().and_then(|g| g.get(&id).and_then(fresh)) {
         out.push(f);
     }
     out.retain(|f| match *f {
@@ -1671,6 +1712,7 @@ pub fn shield_slot(n: usize) -> usize {
 
 /// Touhou Little Maid's baubles, as this mod's items, and the Totem of Undying.
 pub const BAUBLES: [&str; 10] = [
+    PACIFIER,
     "alice_dolls:fire_protect_bauble",
     "alice_dolls:explosion_protect_bauble",
     "alice_dolls:projectile_protect_bauble",
@@ -1678,10 +1720,28 @@ pub const BAUBLES: [&str; 10] = [
     "alice_dolls:fall_protect_bauble",
     "alice_dolls:nimble_fabric",
     "alice_dolls:item_magnet_bauble",
-    "alice_dolls:mute_bauble",
     "alice_dolls:ultramarine_orb_elixir",
     "minecraft:totem_of_undying",
 ];
+
+/// The Pacifier: worn as a bauble, it lets an evolved doll take an earlier form.
+pub const PACIFIER: &str = "alice_dolls:pacifier";
+
+/// Dolls acting as an earlier form under the Pacifier: that form's jobs, their own stats.
+pub static ACTS_AS: LazyLock<Mutex<HashMap<u32, &'static str>>> = LazyLock::new(Default::default);
+
+pub fn set_acts_as(id: u32, form: Option<&'static str>) {
+    if let Ok(mut a) = ACTS_AS.lock() {
+        match form {
+            Some(f) => a.insert(id, f),
+            None => a.remove(&id),
+        };
+    }
+}
+
+pub fn acts_as(id: u32) -> Option<&'static str> {
+    ACTS_AS.lock().ok().and_then(|a| a.get(&id).copied())
+}
 
 pub fn is_bauble(item: &str) -> bool {
     BAUBLES.contains(&item)
@@ -1864,6 +1924,18 @@ pub fn detonate(id: u32) {
 /// How long a punched Ooedo's fuse burns: half a second.
 pub const PUNCH_FUSE: i32 = 10;
 
+/// How hard a punch knocks Ooedo along, and up, in blocks a tick: well past a player's knockback,
+/// so it flies a few blocks before it goes off.
+pub const PUNCH_PUSH: f64 = 0.9;
+pub const PUNCH_LIFT: f64 = 0.35;
+
+/// Ooedo's velocity after a punch from someone facing `yaw` (degrees, the game's: 0 is south),
+/// added to what it had.
+pub fn punched_away(yaw: f32, was: [f64; 3]) -> [f64; 3] {
+    let (sin, cos) = f64::from(yaw).to_radians().sin_cos();
+    [was[0] - sin * PUNCH_PUSH, was[1].max(0.0) + PUNCH_LIFT, was[2] + cos * PUNCH_PUSH]
+}
+
 
 /// How a doll under a Remote Controller is to move this tick: her driver's keys and look.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -1877,7 +1949,15 @@ pub struct Drive {
     /// She flies: no gravity, forward goes where her driver looks, jump climbs and `down` sinks.
     pub fly: bool,
     pub down: bool,
+    /// Sprinting (faster, as a player's sprint), and crouched (slow, as a player sneaking).
+    pub sprint: bool,
+    pub sneak: bool,
 }
+
+/// How much faster a driven doll goes sprinting, walking and flying, and how slow crouched.
+pub const SPRINT_WALK: f64 = 1.3;
+pub const SPRINT_FLY: f64 = 2.0;
+pub const SNEAK_WALK: f64 = 0.3;
 
 /// The dolls being driven: the api crate writes it, her goal moves her by it.
 static DRIVEN: LazyLock<Mutex<HashMap<u32, Drive>>> = LazyLock::new(Default::default);
@@ -1899,6 +1979,22 @@ pub fn driven(id: u32) -> bool {
     drive_of(id).is_some()
 }
 
+/// Moves of inputs that waited too long, added to a driven doll's next move so she catches up.
+static CATCH_UP: LazyLock<Mutex<HashMap<u32, [f64; 3]>>> = LazyLock::new(Default::default);
+
+pub fn add_catch_up(id: u32, by: [f64; 3]) {
+    if let Ok(mut c) = CATCH_UP.lock() {
+        let at = c.entry(id).or_insert([0.0; 3]);
+        for i in 0..3 {
+            at[i] += by[i];
+        }
+    }
+}
+
+pub fn take_catch_up(id: u32) -> [f64; 3] {
+    CATCH_UP.lock().ok().and_then(|mut c| c.remove(&id)).unwrap_or([0.0; 3])
+}
+
 /// A walking pace, in blocks a tick.
 pub const DRIVE_SPEED: f64 = 0.2;
 
@@ -1916,7 +2012,8 @@ pub fn drive_move(drive: &Drive) -> [f64; 3] {
     }
     let (f, l) = (f64::from(drive.forward), f64::from(drive.left));
     let len = (f * f + l * l).sqrt();
-    let k = if len < 1e-3 { 0.0 } else { FLY_SPEED / len.max(1.0) };
+    let fast = if drive.sprint { SPRINT_FLY } else { 1.0 };
+    let k = if len < 1e-3 { 0.0 } else { FLY_SPEED * fast / len.max(1.0) };
     let (sin, cos) = f64::from(drive.yaw).to_radians().sin_cos();
     let (sp, cp) = f64::from(drive.pitch).to_radians().sin_cos();
     let climb = f64::from(i8::from(drive.jump) - i8::from(drive.down)) * FLY_CLIMB;
@@ -1931,7 +2028,14 @@ pub fn drive_push(drive: &Drive) -> [f64; 2] {
         return [0.0, 0.0];
     }
     let (sin, cos) = f64::from(drive.yaw).to_radians().sin_cos();
-    let k = DRIVE_SPEED / len.max(1.0);
+    let pace = if drive.sneak {
+        SNEAK_WALK
+    } else if drive.sprint {
+        SPRINT_WALK
+    } else {
+        1.0
+    };
+    let k = DRIVE_SPEED * pace / len.max(1.0);
     [(l * cos - f * sin) * k, (f * cos + l * sin) * k]
 }
 
@@ -2014,12 +2118,57 @@ pub fn energy(id: u32) -> Option<u32> {
 
 pub fn set_energy(id: u32, fe: u32) {
     if let Ok(mut e) = ENERGY.lock() {
-        e.insert(id, fe.min(NITORI_FE));
+        e.insert(id, fe);
+    }
+}
+
+/// What Nitori's battery holds at most (her own little store with none).
+pub static ENERGY_CAP: LazyLock<Mutex<HashMap<u32, u32>>> = LazyLock::new(Default::default);
+
+pub fn energy_cap(id: u32) -> u32 {
+    ENERGY_CAP.lock().ok().and_then(|c| c.get(&id).copied()).unwrap_or(NITORI_FE)
+}
+
+pub fn set_energy_cap(id: u32, cap: u32) {
+    if let Ok(mut c) = ENERGY_CAP.lock() {
+        c.insert(id, cap.max(1));
+    }
+}
+
+/// Gensokyo Flight's tags: a Puppeteer heart, and flying under the heart now.
+pub const PUPPETEER_TAG: &str = "gensokyo_flight.special.puppeteer";
+pub const HEART_ON_TAG: &str = "gensokyo_flight.heart_on";
+/// How much longer a Puppeteer's dolls' PE and FE last, and half again more in heart flight.
+pub const PUPPETEER_SHARE: f32 = 0.5;
+pub const PUPPETEER_FLYING: f32 = 1.5;
+
+/// How much longer each doll's PE and FE last, from her owner's heart, by doll id.
+pub static STRETCH: LazyLock<Mutex<HashMap<u32, f32>>> = LazyLock::new(Default::default);
+
+/// The stretch an owner with `tags` gives her dolls.
+pub fn stretch_of(tags: &[String]) -> f32 {
+    if !tags.iter().any(|t| t == PUPPETEER_TAG) {
+        1.0
+    } else if tags.iter().any(|t| t == HEART_ON_TAG) {
+        1.0 + PUPPETEER_SHARE * PUPPETEER_FLYING
+    } else {
+        1.0 + PUPPETEER_SHARE
+    }
+}
+
+pub fn stretch(id: u32) -> f32 {
+    STRETCH.lock().ok().and_then(|s| s.get(&id).copied()).unwrap_or(1.0)
+}
+
+pub fn set_stretch(id: u32, by: f32) {
+    if let Ok(mut s) = STRETCH.lock() {
+        s.insert(id, by.max(1.0));
     }
 }
 
 /// Takes `fe` of Nitori's power: whether she had it.
 pub fn spend_energy(id: u32, fe: u32) -> bool {
+    let fe = if fe == 0 { 0 } else { ((fe as f32 / stretch(id)).ceil() as u32).max(1) };
     let Ok(mut e) = ENERGY.lock() else { return false };
     match e.get_mut(&id) {
         Some(have) if *have >= fe => {
@@ -2079,6 +2228,14 @@ mod nitori_tests {
     use super::*;
 
     #[test]
+    fn a_punch_knocks_ooedo_the_way_the_puncher_faces() {
+        let r = |v: [f64; 3]| v.map(|x| (x * 100.0).round() as i32);
+        assert_eq!(r(punched_away(0.0, [0.0; 3])), [0, 35, 90]);
+        assert_eq!(r(punched_away(90.0, [0.0; 3])), [-90, 35, 0]);
+        assert_eq!(r(punched_away(180.0, [0.1, -0.5, 0.0])), [10, 35, -90]);
+    }
+
+    #[test]
     fn nitori_battery_cell_is_the_grid_s_last() {
         for slot in 0..BAUBLE_SLOTS {
             assert_eq!(bauble_cell(bauble_slot_cell(slot), 0), Some(Some(slot)));
@@ -2100,11 +2257,15 @@ mod nitori_tests {
     #[test]
     fn nitori_spends_only_the_power_she_has() {
         set_energy(7_000_001, 150);
+        assert!((stretch_of(&[]) - 1.0).abs() < 1e-6);
+        assert!((stretch_of(&[PUPPETEER_TAG.to_string()]) - 1.5).abs() < 1e-6);
+        assert!((stretch_of(&[PUPPETEER_TAG.to_string(), HEART_ON_TAG.to_string()]) - 1.75).abs() < 1e-6);
+        assert!((stretch_of(&[HEART_ON_TAG.to_string()]) - 1.0).abs() < 1e-6);
         assert!(spend_energy(7_000_001, NITORI_BLOCK_FE));
         assert!(!spend_energy(7_000_001, NITORI_BLOCK_FE));
         assert_eq!(energy(7_000_001), Some(50));
         set_energy(7_000_001, 1_000_000);
-        assert_eq!(energy(7_000_001), Some(NITORI_FE));
+        assert_eq!(energy(7_000_001), Some(1_000_000));
         assert!(wears_nothing(NITORI) && wears_nothing(JOON) && !wears_nothing(EIRIN));
     }
 }
@@ -2135,4 +2296,32 @@ mod tree_tests {
         assert_eq!(replant_spots(t, &[([11, 64, 10], true), ([10, 64, 11], false), ([11, 64, 11], true), (t, true)]), vec![t]);
         assert_eq!(replant_spots(t, &[([13, 64, 10], true), (t, true)]), vec![t]);
     }
+}
+
+static TEND_FOES: LazyLock<Mutex<HashMap<u32, (u32, std::time::Instant)>>> = LazyLock::new(Default::default);
+
+pub fn set_tend_foe(id: u32, foe: u32) {
+    if let Ok(mut f) = TEND_FOES.lock() {
+        f.insert(id, (foe, std::time::Instant::now()));
+    }
+}
+
+pub fn tend_foe(id: u32) -> Option<u32> {
+    TEND_FOES.lock().ok()?.get(&id).filter(|(_, t)| t.elapsed() < std::time::Duration::from_millis(2500)).map(|(f, _)| *f)
+}
+
+/// Ooedo dolls that went off, for the api crate to see whether they stay out.
+pub static OOEDO_BLEW: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+
+pub fn ooedo_blew(id: u32) {
+    if let Ok(mut q) = OOEDO_BLEW.lock()
+        && q.len() < 64
+        && !q.contains(&id)
+    {
+        q.push(id);
+    }
+}
+
+pub fn take_ooedo_blasts() -> Vec<u32> {
+    OOEDO_BLEW.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default()
 }

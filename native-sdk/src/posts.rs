@@ -305,6 +305,8 @@ impl Mod {
             trades: data.trades.clone(),
             filter: data.filter.clone(),
             whitelist: data.whitelist,
+            nickname: data.nickname.clone(),
+            tag: data.tag,
         };
         let Some(stack) = belongings_at(&k, post.as_ref()).into_iter().next() else { return };
         mine[free] = Some(stack);

@@ -77,7 +77,7 @@ pub(crate) fn give(host: &mut dyn ServerHost, owner: u128, effect: &str, amplifi
         living.remove_effect(host, key);
     }
     ADDING.store(true, Ordering::Relaxed);
-    living.add_effect(host, &ActiveEffect::new(key, TICKS, total, true, false, icon));
+    living.add_effect(host, &ActiveEffect::new(key, TICKS, total, true, true, true));
     ADDING.store(false, Ordering::Relaxed);
     b.ours = Some(total);
     b.until = now + TICKS as u32;

@@ -1,0 +1,27 @@
+{
+  "replace": false,
+  "values": [
+    { "id": "thkaguyamod:hakurei_gohei", "required": false },
+    { "id": "thkaguyamod:miko_stick", "required": false },
+    { "id": "thkaguyamod:maid_gohei", "required": false },
+    { "id": "lunatic:miko_stick", "required": false },
+    { "id": "thkaguyamod:mini_hakkero", "required": false },
+    { "id": "thkaguyamod:laevateinn", "required": false },
+    { "id": "thkaguyamod:spear_the_gungnir", "required": false },
+    { "id": "thkaguyamod:homing_amulet", "required": false },
+    { "id": "thkaguyamod:diffusion_amulet", "required": false },
+    { "id": "thkaguyamod:spiritual_strike_talisman", "required": false },
+    { "id": "thkaguyamod:yuyuko_fan", "required": false },
+    { "id": "thkaguyamod:kappa_water_pistol", "required": false },
+    { "id": "arcadiandream:circle_shot", "required": false },
+    { "id": "arcadiandream:bubble_shot", "required": false },
+    { "id": "arcadiandream:amulet_shot", "required": false },
+    { "id": "arcadiandream:star_shot", "required": false },
+    { "id": "arcadiandream:kunai_shot", "required": false },
+    { "id": "arcadiandream:pellet_shot", "required": false },
+    { "id": "lunatic:purification_rod", "required": false },
+    { "id": "lunatic:hauchiwa_fan", "required": false },
+    { "id": "lunatic:lampad_torch", "required": false },
+    { "id": "lunatic:patchouli_grimoire", "required": false }
+  ]
+}

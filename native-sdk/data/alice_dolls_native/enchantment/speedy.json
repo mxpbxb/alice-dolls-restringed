@@ -1,0 +1,20 @@
+{
+  "description": {
+    "translate": "enchantment.alice_dolls_native.speedy"
+  },
+  "supported_items": "#alice_dolls_native:enchantable/danmaku_caster",
+  "weight": 2,
+  "max_level": 2,
+  "min_cost": {
+    "base": 25,
+    "per_level_above_first": 10
+  },
+  "max_cost": {
+    "base": 30,
+    "per_level_above_first": 10
+  },
+  "anvil_cost": 4,
+  "slots": [
+    "mainhand"
+  ]
+}

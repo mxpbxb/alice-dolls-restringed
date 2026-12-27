@@ -1,6 +1,6 @@
 //! What dolls do on their owner's back beyond the effects they give on the head (`worn.rs`):
 //!
-//! - Germany: Luck. Aya: Speed I (Speed II rides the head). Wakasagi: Dolphin's Grace. Goliath and
+//! - Germany: Luck. Aya: Speed II and Jump Boost II (as on the head). Wakasagi: Dolphin's Grace. Goliath and
 //!   Netherite Goliath: Resistance.
 //! - Ooedo: half the harm from explosions. London: ender pearls never hurt, and eyes of ender
 //!   never break.
@@ -20,12 +20,12 @@ use crate::goals;
 use crate::players::PlayerView;
 use crate::stacks::DollStack;
 
-/// An effect for `ticks`, hidden as the others the dolls give are.
+/// An effect for `ticks`, shown with its icon and particles.
 fn effect(host: &mut dyn ServerHost, player: u128, effect: &str, amplifier: i32, ticks: i32) {
     let Some(p) = host.player(player) else { return };
     let Some(living) = host.living(p.entity()) else { return };
     let Some(key) = host.effect_key(effect) else { return };
-    living.add_effect(host, &mod_api::ActiveEffect::new(key, ticks, amplifier, true, false, false));
+    living.add_effect(host, &mod_api::ActiveEffect::new(key, ticks, amplifier, true, true, true));
 }
 
 fn any(dolls: &[&'static Doll], names: &[&str]) -> bool {
@@ -38,7 +38,8 @@ pub(crate) fn give(host: &mut dyn ServerHost, p: &PlayerView, dolls: &[&'static 
         effect(host, p.uuid, "minecraft:luck", 0, 60);
     }
     if any(dolls, &[goals::AYA]) {
-        effect(host, p.uuid, "minecraft:speed", 0, 60);
+        effect(host, p.uuid, "minecraft:speed", 1, 60);
+        effect(host, p.uuid, "minecraft:jump_boost", 1, 60);
     }
     if any(dolls, &[goals::WAKASAGI]) {
         effect(host, p.uuid, "minecraft:dolphins_grace", 0, 60);
@@ -213,7 +214,7 @@ fn cheer_dolls(host: &mut dyn ServerHost, p: &PlayerView) {
         let Some(living) = host.living(entity) else { continue };
         for (effect, amplifier) in [("minecraft:health_boost", 0), ("minecraft:strength", 0), ("minecraft:resistance", 0), ("minecraft:regeneration", 0)] {
             if let Some(key) = host.effect_key(effect) {
-                living.add_effect(host, &mod_api::ActiveEffect::new(key, 60, amplifier, true, false, false));
+                living.add_effect(host, &mod_api::ActiveEffect::new(key, 60, amplifier, true, true, true));
             }
         }
     }

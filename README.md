@@ -26,7 +26,7 @@ Each recipe is the item in the top left, wool (Goliath: iron blocks), and a Doll
 | Moscow | (from Russia) | 54 slots of 128, one slot and two to a stack more for each level after it evolves (to 64 slots). Follows the doll it is bound to and takes what it gathers |
 | Marisa | fire charge | Shoots homing stars at hostile mobs |
 | Reimu | paper | Shoots rings of homing amulets |
-| Aya | feather | Takes photos (real screenshots, from her eyes, with no HUD); punch her with an empty hand for one of you. Riding on your head she gives you Speed II, and two levels more for each other Aya riding you |
+| Aya | feather | Takes photos (real screenshots, from her eyes, with no HUD); punch her with an empty hand for one of you. Riding on your head or worn on your back she gives you Speed II and Jump Boost II |
 | Wakasagi | tropical fish | Fishes; give her a fishing rod and she fishes with it and its enchantments. Her inventory is twice the size of the other dolls' (54 slots). From love level 3 she fishes with at least Lure III and Luck of the Sea III of her own. She fishes from a player's table: fish, junk and treasure as a player's rod gives them, the treasure enchanted books, enchanted bows and rods, name tags, saddles and nautilus shells. She also brings up an ink sac one catch in twenty. Each catch earns the experience a player's would (1 to 6 points), which she keeps for you to take with a glass bottle |
 | Goliath | diamond sword, iron blocks | Nearly three blocks tall: fights, knocks back, wears the armour in its first slots. Evolves into Netherite Goliath |
 | Yuuka | sunflower | Tills, plants and harvests, replanting; walks over to anything ripe she sees up to 30 blocks away; cuts cactus, sugar cane and bamboo down to their bottom block, which grows again; picks pumpkins and melons whole, as with Silk Touch; farmland trampled near her in the last five minutes she tills and plants again. |
@@ -36,6 +36,7 @@ Each recipe is the item in the top left, wool (Goliath: iron blocks), and a Doll
 | Joon | gold and emerald blocks | A trader with a large chest of stock (54 slots) and no armour or baubles. She follows from the moment she is placed, and takes the modes the other dolls do. Right-click her for her menu; its emerald button opens her screen, with three tabs. **Trades**: up to twelve, villager style, anything for anything: each takes up to four stacks and gives up to four, all at once (either side may be left empty, for a gift). Pick a trade from the list (or **+ New trade** to add another; the list shows how many of the twelve are set) and one of its slots, then click one of your items to put it in (right-click puts in one), and an enchanted book put in what they pay asks for its enchantments: any enchanted book with them, at that level or higher, pays, whatever else it holds (her screens name the enchantments), or switch to **All items** and type to search every item in the game (`water_bucket`, or a whole id such as `minecraft:water_bucket`; Enter takes the first found); set the count with - and + or the mouse wheel. ^ and v move the chosen trade up and down her list; **Hide** keeps a trade as it is but offers it to nobody, until **Show** (no need to set it again). **Share**: who still sees the chosen trade while it is hidden, as a locked gap is shared; click a player to add or take them off. **Her stock** opens her inventory: fill it with what she pays out. **Send**: the players in your dimension; click one to send her. She appears at their side and follows them for 200 seconds, and nothing can hurt her meanwhile. They right-click her for her trade offer, every trade she has in one list to scroll through, and click Trade on the one they want (shift- or right-click to trade as many times as they can pay and she has stock for); what they pay goes into her inventory, and a trade she is out of is crossed out. They can send her home at any time. She can't visit the same player again for 300 seconds; you can send her to yourself whenever you like, to try her trades |
 | Eirin | glistering melon slices | A healer. Every 30 seconds, while her owner is hurt, she heals them 5 health with a red star danmaku. She also walks up to her owner's other hurt dolls and heals them 5 health each. Worn on her owner's head, she gives them Regeneration II, and when they strike another player with a weapon, the blow heals that player by its damage instead of hurting them: no knockback and no fire. |
 | Nitori | with [Kappa Tech](https://playhorizon.dev/mods/kappa_tech): Upgraded Kappa Alloy in the corners and wool on the sides, round a Doll Core | A builder. She builds her owner's Horizonmatica placement wherever she is put down in one, with the right blocks from her one row of storage. In reach she builds in every mode; on patrol she flies up to the rest. She runs on power: she holds a little herself (10,000 FE, a hundred blocks at 100 FE each) and tops it up from a battery (any item that holds FE, a charged Kappa Cell too) in her battery slot, the last cell of her bauble grid, edged green; her screen has a power bar beside it. On patrol she takes the blocks she builds with out of the chest beside her anchor instead of emptying into it, and a Kappa Tech Doll Charger beside her anchor is her home: she stands on it and charges from it. When she is out of power or a block, she tells her owner. |
+| Satori | with [Touhou Items](https://playhorizon.dev/mods/thkaguyamod): a Closed 3rd Eye over a Doll Core | A reader of the land and of minds. Use her item on nothing (or press the open-back key while she rides your head or is on your back) and pick from her screen: she finds the nearest structure within 320 blocks, or the nearest biome as far as 8,192 blocks, a little each tick, and stops rather than make the server lag. Her answer comes in chat, with coordinates and the way to go. On her owner's head she tells where another player is (not one wearing a Closed 3rd Eye), and when her owner punches a block crouching she says who placed it, and for a chest or other container who last opened it and who last took something out. Worn on the back she outlines the mobs and players within 32 blocks, on her owner's screen alone. |
 
 The London Doll is no longer made. Every London, placed or as an item (carried, worn, dropped, in a chest you open or placed from storage), becomes a Shanghai Doll, keeping its items, love, level and owner.
 
@@ -97,14 +98,15 @@ What a doll gives you stacks with the same effect from anywhere else: Aya's Spee
 | Goliath, Netherite Goliath | Strength I | the same, and Resistance I |
 | Germany | Lumberjack: Haste III, on wood only | the same, and Luck I |
 | Marisa, Reimu, Patchouli | Danmaku Power: your danmaku, magic and character skills do 3 more damage, as Strength does for melee (Patchouli also slows you) | the same, and no slowness |
-| Eirin | Regeneration II | Regeneration IV |
-| Aya | Speed II, and two levels more for each other Aya | Speed I |
+| Eirin | Regeneration II | the same |
+| Aya | Speed II and Jump Boost II | the same |
 | Ooedo | | explosions do you half the harm |
 | Wakasagi | | Dolphin's Grace |
 | Yuuka | | crops within 8 blocks of you grow faster |
 | Alice | | your dolls within 16 blocks of you get Health Boost, Strength, Resistance and Regeneration |
 | Joon | | villagers you trade with near her are 15% cheaper, half what Hero of the Village takes off |
 | Nitori | | Kappa Tech's tools use 5% less FE (Kappa Tech 0.16.0 or later) |
+| Satori | crouch and punch a block: who placed it, and who last opened and took from a container; where another player is, from her screen | outlines the mobs and players within 32 blocks, on your screen only |
 | Yukari | | gap trips take half the hunger (Yukari Gaps 0.13.0 or later) |
 
 Wear Russia or Moscow on your back and press B to open her inventory as a backpack. With something in both back slots, B opens the first and Sneak + B the second.
@@ -133,6 +135,12 @@ then 7% more for attack and 5% more for health, and makes the working dolls fast
 Every three levels, a doll with a next form evolves. A doll's name tag shows its level, how far it
 is to the next, and its health.
 
+Alice names your small dolls and Goliaths: her panel of your dolls has a name box over its top.
+Tick one doll, type her name and press Enter or Name (an empty box takes her name away). Her title
+then reads `Shanghai Doll "Bob"`, before her level. The name stays with her when she is picked up,
+worn or put away. A doll item renamed in an anvil names the doll placed from it. Name tags don't
+name dolls.
+
 A doll that kills a zombie, skeleton, creeper, wither skeleton, piglin or the ender dragon gets its
 head, and picks it up.
 
@@ -151,13 +159,17 @@ it pins; the launcher builds it (`native-build`). `native/` is the old `.hnmod` 
 
 The last row of a doll's menu is nine chip slots for extension parts. For now they
 are Nitori's, from Kappa Tech (0.12.0 or later): a **Remote Receiver**, so her owner can drive her with a
-Remote Controller, and a **Camera Extension**, so they watch her from just behind while they do (in third
-person, so you see her, and yourself when she looks your way). Driven, she
-walks, jumps, mines up to what an iron pickaxe does (at half its speed) and builds from her row, for 100 FE
-a block, within 64 blocks of her owner. Jump twice to fly as her, at 2 FE a tick: forward goes where you look, jump climbs and sprint sinks; jump twice again to land. A
+Remote Controller, and a **Camera Extension**, so they see through her eyes (the camera key turns it to
+from behind her). Driving her is playing her as a second player who only builds, within 64 blocks of her
+owner: your movement keys walk her, sprint (or a double tap forward) runs, sneak crouches, and jump jumps. Holding
+use builds from her row, a block every 4 ticks, as a player does; the number keys and the mouse wheel pick its
+slot. She mines nothing, and attack, drop, swap hands and the inventory key do nothing while you drive. Her row shows as your hotbar,
+her FE as a red bar where your health is, and her PE as blue pips where your food is. Jump twice to fly as her,
+at 2 FE a tick: forward goes where you look, jump climbs, sneak sinks and sprint goes twice as fast; jump twice
+again to land. Tab lets her go. A
 **PE Generator** (Kappa Tech 0.16.0 or later) in her bauble slots flies her for free while it holds Point Energy,
 a point for each 20 seconds aloft: she fills it once from point items in her inventory, and after that it
-fills itself a while after she lands (Recharge: 6 PE, fast; Balanced: 10; Capacity: 16, slow). Sneak to let go. A picked-up doll keeps its parts.
+fills itself a while after she lands (Recharge: 6 PE, fast; Balanced: 10; Capacity: 16, slow). A picked-up doll keeps its parts.
 
 ## Credits
 

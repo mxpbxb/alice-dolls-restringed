@@ -35,21 +35,26 @@ pub(crate) fn take_jobs() -> Vec<(u128, u32, Vec<([i32; 3], String)>)> {
     INCOMING.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default()
 }
 
-/// Up to `want` FE out of `battery` (an item with item energy): what came, and the battery as it
-/// is after. None when it holds no energy at all (it isn't a battery).
-pub(crate) fn drain(host: &mut dyn ServerHost, battery: &DollStack, want: u32) -> Option<(u32, Option<DollStack>)> {
+/// `take` FE out of `battery` and `give` FE into it: what it holds then, its most, and the battery.
+pub(crate) fn settle(host: &mut dyn ServerHost, battery: &DollStack, take: u32, give: u32) -> Option<(u32, u32, Option<DollStack>)> {
     let stack = battery.to_game(host)?;
-    let (got, back) = host
+    let (fe, cap, back) = host
         .transaction(|host, tx| {
             let place = host.scratch_stack(tx, stack).ok().flatten().ok_or(())?;
             let energy = place.capability(host, &mod_api::ITEM_ENERGY).ok_or(())?;
-            let got = if want > 0 { energy.extract(host, tx, want) } else { 0 };
+            if take > 0 {
+                energy.extract(host, tx, take);
+            }
+            if give > 0 {
+                energy.insert(host, tx, give);
+            }
+            let (fe, cap) = (energy.amount(host), energy.capacity(host));
             drop(energy);
             let back = host.scratch_take(tx, &place);
-            Ok::<_, ()>((got, back))
+            Ok::<_, ()>((fe, cap, back))
         })
         .ok()?;
-    Some((got, back.and_then(|s| DollStack::from_game(host, &s))))
+    Some((fe, cap, back.and_then(|s| DollStack::from_game(host, &s))))
 }
 
 /// Battery items that held no power, told to their owner once per doll and item.
