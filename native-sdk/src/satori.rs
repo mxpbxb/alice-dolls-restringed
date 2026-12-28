@@ -89,6 +89,11 @@ pub(crate) fn on_head(player: u128) -> bool {
     goals::riders().into_iter().any(|id| known(id).is_some_and(|k| k.owner == player && k.doll.name == goals::SATORI))
 }
 
+/// All she does, she does from the back as from the head.
+fn with_her(player: u128) -> bool {
+    on_back(player) || on_head(player)
+}
+
 fn on_back(player: u128) -> bool {
     worn::wears(player, goals::SATORI)
 }
@@ -134,7 +139,7 @@ fn open(host: &mut dyn ServerHost, player: u128) {
     let mut players: Vec<(u128, String)> =
         host.server_players().into_iter().filter(|p| p.uuid != player).map(|p| (p.uuid, p.name.clone())).collect();
     players.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
-    let view = SatoriView { structures, biomes, players, on_head: on_head(player) };
+    let view = SatoriView { structures, biomes, players, on_head: with_her(player) };
     send(host, player, Some(&view));
     state().open.insert(player);
 }
@@ -251,8 +256,8 @@ fn start(host: &mut dyn ServerHost, player: u128, id: String, structure: bool) {
 }
 
 fn read_mind(host: &mut dyn ServerHost, player: u128, target: u128) {
-    if !on_head(player) {
-        tell(host, player, "Wear me on your head and I'll tell you where they are.");
+    if !with_her(player) {
+        tell(host, player, "Wear me on your back or head and I'll tell you where they are.");
         return;
     }
     let Some(t) = host.server_players().into_iter().find(|p| p.uuid == target) else {
@@ -397,7 +402,7 @@ pub(crate) fn server_tick(host: &mut dyn ServerHost) {
         open(host, player);
     }
     for player in asked {
-        if on_head(player) || on_back(player) {
+        if with_her(player) {
             open(host, player);
         }
     }
@@ -533,7 +538,7 @@ pub(crate) fn container_closed(host: &mut dyn ServerHost, player: u128, name: &s
 /// A block punched: if they crouch with her on their head, what she knows of it. True when she
 /// answered (the punch goes no further).
 pub(crate) fn punched(host: &mut dyn ServerHost, player: u128, dim: &str, pos: [i32; 3], block: &str) -> bool {
-    if !on_head(player) {
+    if !with_her(player) {
         return false;
     }
     let key = (dim.to_owned(), pos);

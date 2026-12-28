@@ -230,7 +230,7 @@ pub(crate) fn gift(doll: &str) -> Option<(&'static str, i32)> {
     Some(match doll {
         goals::HORAI => ("minecraft:haste", 0),
         goals::DIAMOND_HORAI => ("minecraft:haste", 1),
-        goals::NETHERITE_HORAI => ("minecraft:haste", 2),
+        goals::NETHERITE_HORAI => ("minecraft:haste", 1),
         goals::SHANGHAI | goals::GOLIATH | goals::NETHERITE_GOLIATH => ("minecraft:strength", 0),
         goals::GERMANY => (LUMBERJACK, 2),
         goals::MARISA | goals::REIMU | goals::PATCHOULI => (DANMAKU_POWER, 0),
@@ -248,6 +248,11 @@ pub(crate) static TICKS: std::sync::atomic::AtomicU32 = std::sync::atomic::Atomi
 
 pub(crate) fn wears(player: u128, doll: &str) -> bool {
     WORN.lock().is_ok_and(|w| w.get(&player).is_some_and(|w| w.iter().any(|d| d.name == doll)))
+}
+
+/// On `player`'s back or riding their head.
+pub(crate) fn with(player: u128, doll: &str) -> bool {
+    wears(player, doll) || goals::riders().into_iter().any(|id| crate::known(id).is_some_and(|k| k.owner == player && k.doll.name == doll))
 }
 
 /// How much more a hit of `damage_type` by `player` does: 3 a level, as Strength adds to a blow.
@@ -370,6 +375,9 @@ pub(crate) fn tick(host: &mut dyn ServerHost, players: &[PlayerView]) {
     if now % 20 == 0 {
         for (player, dolls) in all {
             give_effects(host, player, &dolls);
+            if fireproof(host, player) {
+                crate::add_riding_effect(host, player, "minecraft:fire_resistance", 0);
+            }
             if let Some(p) = players.iter().find(|p| p.uuid == player) {
                 crate::backs::give(host, p, &dolls, now / 20);
             }
@@ -388,6 +396,17 @@ pub(crate) fn tick(host: &mut dyn ServerHost, players: &[PlayerView]) {
         crate::send_doll_packet(host, uuid, net::WORN, &bytes);
         SENT.lock().ok().map(|mut s| s.insert(uuid, bytes.clone()));
     }
+}
+
+/// Whether a doll on `player`'s back has both the Fire Protect Bauble and the Fire Chip: together
+/// they guard her wearer.
+fn fireproof(host: &mut dyn ServerHost, player: u128) -> bool {
+    on_back(host, player).into_iter().any(|(slot, _)| {
+        worn_stack(host, player, slot).is_some_and(|s| {
+            crate::baubles_in(&s).iter().flatten().any(|b| b.item == crate::FIRE_BAUBLE)
+                && crate::extensions_in(&s).iter().flatten().any(|c| c.item == crate::FIRE_CHIP)
+        })
+    })
 }
 
 fn effect_level(host: &dyn ServerHost, player: u128, effect: &str) -> Option<i32> {
@@ -755,7 +774,7 @@ mod tests {
     #[test]
     fn what_each_doll_gives() {
         let haste = |name| gift(name).filter(|g| g.0 == "minecraft:haste").map(|g| g.1 + 1);
-        assert_eq!([goals::HORAI, goals::DIAMOND_HORAI, goals::NETHERITE_HORAI].map(haste), [Some(1), Some(2), Some(3)]);
+        assert_eq!([goals::HORAI, goals::DIAMOND_HORAI, goals::NETHERITE_HORAI].map(haste), [Some(1), Some(2), Some(2)]);
         assert_eq!(gift(goals::SHANGHAI), Some(("minecraft:strength", 0)));
         assert_eq!(gift(goals::GERMANY), Some((LUMBERJACK, 2)));
         assert_eq!(gift(goals::REIMU), Some((DANMAKU_POWER, 0)));

@@ -1,0 +1,6 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "category": "misc",
+  "ingredients": ["minecraft:chest", "minecraft:gold_ingot", "minecraft:redstone", "minecraft:iron_ingot"],
+  "result": { "id": "alice_dolls:storage_chip" }
+}

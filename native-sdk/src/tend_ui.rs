@@ -64,9 +64,10 @@ pub(crate) enum Action {
     ToOwner,
     AliceMenu,
     ClearPhantoms,
+    Secret,
 }
 
-const ACTIONS: [Action; 28] = [
+const ACTIONS: [Action; 29] = [
     Action::Close,
     Action::Refresh,
     Action::Standby,
@@ -95,6 +96,7 @@ const ACTIONS: [Action; 28] = [
     Action::ToOwner,
     Action::AliceMenu,
     Action::ClearPhantoms,
+    Action::Secret,
 ];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -360,7 +362,7 @@ const CELL: f32 = 20.0;
 
 const TABS: [(Tab, &str); 3] = [(Tab::Dolls, "Dolls"), (Tab::Change, "Change doll"), (Tab::Slots, "Her slots")];
 
-const BUTTONS: [(Option<Action>, &str); 25] = [
+const BUTTONS: [(Option<Action>, &str); 26] = [
     (None, "All / none"),
     (Some(Action::Refresh), "Refresh"),
     (Some(Action::Standby), "Standby"),
@@ -386,6 +388,7 @@ const BUTTONS: [(Option<Action>, &str); 25] = [
     (Some(Action::ClearPhantoms), "Clear phantoms"),
     (Some(Action::ToOwner), "To owner"),
     (Some(Action::AliceMenu), "Alice menu"),
+    (Some(Action::Secret), "Next mode"),
 ];
 
 fn origin(window: Rect) -> [f32; 2] {

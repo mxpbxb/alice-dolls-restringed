@@ -281,6 +281,8 @@ pub struct Menu {
     /// Whether the server does Moscow's clicks itself (0.43.3 on): a server from before sends the
     /// older message, without the big counts, and takes no `big_click`.
     pub big_clicks: bool,
+    /// Whether this doll's slots hold more than an item's stack (Storage Chips; Moscow's always do).
+    pub deep: bool,
 }
 
 /// None: the screen closed.
@@ -305,6 +307,10 @@ pub fn encode_menu(menu: Option<&Menu>) -> Vec<u8> {
         w.str(item);
         w.u32(*count);
     }
+    // Two bytes: with one, the shortest such message would read as one from before 0.43.3.
+    if m.deep {
+        w.u16(1);
+    }
     w.0
 }
 
@@ -323,12 +329,13 @@ pub fn decode_menu(data: &[u8]) -> Result<Option<Menu>, ()> {
         // message has a flag byte and the big counts' length at least, never exactly 4 bytes.
         if matches!(r.0.len(), 0 | 4) {
             let switch_window = if r.0.is_empty() { None } else { Some(r.u32()? as i32) };
-            return Some(Menu { title, total, offset, view, empty, switch_window, big: Vec::new(), big_clicks: false });
+            return Some(Menu { title, total, offset, view, empty, switch_window, big: Vec::new(), big_clicks: false, deep: false });
         }
         let switch_window = if r.u8()? != 0 { Some(r.u32()? as i32) } else { None };
         let n = r.count(256)?;
         let big = (0..n).map(|_| Some((r.u16()? as u16, r.str()?, r.u32()?))).collect::<Option<Vec<_>>>()?;
-        Some(Menu { title, total, offset, view, empty, switch_window, big, big_clicks: true })
+        let deep = !r.0.is_empty() && r.u16()? != 0;
+        Some(Menu { title, total, offset, view, empty, switch_window, big, big_clicks: true, deep })
     };
     let menu = read(&mut r).ok_or(())?;
     if r.0.is_empty() { Ok(Some(menu)) } else { Err(()) }
@@ -872,7 +879,7 @@ mod tests {
 
     #[test]
     fn a_doll_screen_reaches_its_viewer() {
-        let m = Menu { title: "Horai Doll".into(), total: 18, offset: 0, view: 18, empty: vec![true, false, true], switch_window: Some(9), big: vec![(2, "minecraft:cobblestone".into(), 200)], big_clicks: true };
+        let m = Menu { title: "Horai Doll".into(), total: 18, offset: 0, view: 18, empty: vec![true, false, true], switch_window: Some(9), big: vec![(2, "minecraft:cobblestone".into(), 200)], big_clicks: true, deep: true };
         assert_eq!(decode_big_click(&encode_big_click(40, true, false)), Some((40, true, false)));
         // 0.43.2's message: no flag byte, the switch window as the last 4 bytes or nothing.
         let mut old = Writer(Vec::new());

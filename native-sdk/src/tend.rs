@@ -339,7 +339,7 @@ fn bring_item(host: &mut dyn ServerHost, to: u128, row: u32) -> bool {
 static GUIGNOLS: LazyLock<Mutex<HashSet<u32>>> = LazyLock::new(Default::default);
 struct CloneOf {
     dimension: String,
-    of: u32,
+    of: u64,
     n: u32,
 }
 
@@ -374,7 +374,7 @@ fn clone_name(k: &Known, n: u32) -> String {
     format!("{base}-{n}")
 }
 
-fn next_clone_number(of: u32) -> u32 {
+fn next_clone_number(of: u64) -> u32 {
     let taken: HashSet<u32> = CLONES.lock().map(|c| c.values().filter(|c| c.of == of).map(|c| c.n).collect()).unwrap_or_default();
     (1..).find(|n| !taken.contains(n)).unwrap_or(1)
 }
@@ -389,18 +389,33 @@ fn copy_into(from: &crate::DollData, to: &mut crate::DollData, name: String) {
     to.baubles = from.baubles.clone();
     to.nickname = name;
     to.phantom = true;
+    to.copy_of = from.tag;
+}
+
+fn with_tag(tag: u64) -> Option<u32> {
+    crate::TAGS.lock().ok().and_then(|t| t.iter().find(|(_, g)| **g == tag).map(|(id, _)| *id))
+}
+
+pub(crate) fn original_of(id: u32) -> Option<u32> {
+    let tag = CLONES.lock().ok()?.get(&id)?.of;
+    with_tag(tag)
+}
+
+pub(crate) fn clone_back(id: u32, data: &crate::DollData, dimension: &str) -> bool {
+    if data.copy_of == 0 {
+        return false;
+    }
+    let n = data.nickname.rsplit_once('-').and_then(|(_, n)| n.parse().ok()).unwrap_or_else(|| next_clone_number(data.copy_of));
+    CLONES.lock().ok().map(|mut c| c.insert(id, CloneOf { dimension: dimension.to_owned(), of: data.copy_of, n }));
+    true
 }
 
 fn clone_tick(host: &mut dyn ServerHost) {
-    let all: Vec<(u32, String, u32, u32)> = CLONES.lock().map(|c| c.iter().map(|(id, c)| (*id, c.dimension.clone(), c.of, c.n)).collect()).unwrap_or_default();
-    for (id, dimension, of, n) in all {
+    let all: Vec<(u32, u64, u32)> = CLONES.lock().map(|c| c.iter().map(|(id, c)| (*id, c.of, c.n)).collect()).unwrap_or_default();
+    for (id, tag, n) in all {
+        let Some(of) = with_tag(tag) else { continue };
         let original = crate::known(of).filter(|_| host.entity(of).is_some() && DOLL.has(host, Holder::Entity(of)).unwrap_or(false));
-        let Some(k) = original else {
-            CLONES.lock().ok().map(|mut c| c.remove(&id));
-            crate::forget(id);
-            crate::remove_entity(host, &dimension, id);
-            continue;
-        };
+        let Some(k) = original else { continue };
         let holder = Holder::Entity(id);
         if !DOLL.has(host, holder).unwrap_or(false) {
             continue;
@@ -1148,7 +1163,7 @@ impl Mod {
                 return;
             }
         }
-        let needs = !matches!(act.action, Action::Refresh | Action::Backpack | Action::Lance | Action::ToBack | Action::GuignolNear | Action::AliceMenu | Action::ClearPhantoms);
+        let needs = !matches!(act.action, Action::Refresh | Action::Backpack | Action::Lance | Action::ToBack | Action::GuignolNear | Action::AliceMenu);
         if needs && ids.is_empty() {
             tell(host, "tick some dolls first");
             send_view(host, player);
@@ -1374,6 +1389,17 @@ impl Mod {
                     tell(host, &format!("{} dolls: {}", chosen.len(), if on { "Guignol, they can't die" } else { "no longer Guignol" }));
                 }
             }
+            Action::Secret => {
+                let mut done = 0;
+                for &id in ids.iter().filter(|id| !is_clone(**id)) {
+                    let Some(k) = crate::known(id).filter(|k| k.owner == player) else { continue };
+                    let Some(e) = crate::seen(id) else { continue };
+                    let Some(next) = crate::next_secret(k.doll.name, e.mode) else { continue };
+                    done += 1;
+                    self.force(host, id, move |host, id, data| crate::enter_secret(host, id, data, next));
+                }
+                tell(host, &if done == 0 { "none of those is yours with such a mode".to_owned() } else { format!("{done} dolls change mode") });
+            }
             Action::Clone => {
                 let mut made = 0;
                 for &id in ids.iter().filter(|id| !is_clone(**id)).take(8) {
@@ -1382,7 +1408,11 @@ impl Mod {
                         continue;
                     }
                     let from = DOLL.get(host, Holder::Entity(id)).unwrap_or_default();
-                    let n = next_clone_number(id);
+                    if from.tag == 0 {
+                        continue;
+                    }
+                    let tag = from.tag;
+                    let n = next_clone_number(tag);
                     let name = clone_name(&k, n);
                     let at = [s.at[0] + 0.8, s.at[1], s.at[2] + 0.8];
                     let stack = ItemStack::new(k.doll.item, 1);
@@ -1390,17 +1420,14 @@ impl Mod {
                     let Some(clone) = crate::spawn_doll(host, owner, &s.dimension, at, &stack, move |d| copy_into(&from, d, name)) else {
                         continue;
                     };
-                    CLONES.lock().ok().map(|mut c| c.insert(clone, CloneOf { dimension: s.dimension.clone(), of: id, n }));
+                    CLONES.lock().ok().map(|mut c| c.insert(clone, CloneOf { dimension: s.dimension.clone(), of: tag, n }));
                     made += 1;
                 }
-                tell(host, &format!("{made} phantom clones, while their dolls are"));
+                tell(host, &format!("{made} phantom clones, until you clear them"));
             }
             Action::ClearPhantoms => {
-                // Every loaded phantom clone, the ones from before a restart too (no longer listed).
-                let known: Vec<u32> = crate::KNOWN.lock().map(|k| k.keys().copied().collect()).unwrap_or_default();
-                let listed: Vec<u32> = CLONES.lock().map(|c| c.keys().copied().collect()).unwrap_or_default();
                 let mut gone = 0;
-                for id in known.into_iter().chain(listed).collect::<HashSet<u32>>() {
+                for &id in &ids {
                     if is_phantom(id) || host.entity(id).is_none() {
                         continue;
                     }
@@ -1414,7 +1441,7 @@ impl Mod {
                     crate::remove_entity(host, &dimension, id);
                     gone += 1;
                 }
-                tell(host, &if gone == 0 { "no phantom clones about".to_owned() } else { format!("{gone} phantom clones gone") });
+                tell(host, &if gone == 0 { "tick the phantom clones first".to_owned() } else { format!("{gone} phantom clones gone") });
                 send_view(host, player);
             }
             Action::ToOwner => {
@@ -1805,11 +1832,7 @@ fn keep_lance(host: &mut dyn ServerHost, p: &PlayerView, worn: bool) {
 }
 
 const WORN_ARMOUR_ID: &str = "alice_dolls_native:worn_armour";
-static KEPT_ARMOUR: LazyLock<Mutex<HashMap<u128, [Option<ItemStack>; 4]>>> = LazyLock::new(Default::default);
 const WORN_TOUGHNESS_ID: &str = "alice_dolls_native:worn_toughness";
-const ARMOUR_SLOTS: [mod_api::EquipmentSlot; 4] =
-    [mod_api::EquipmentSlot::Head, mod_api::EquipmentSlot::Chest, mod_api::EquipmentSlot::Legs, mod_api::EquipmentSlot::Feet];
-
 fn keep_armour(host: &mut dyn ServerHost, p: &PlayerView, worn: bool) {
     let Some(living) = host.player(p.uuid).and_then(|pl| host.living(pl.entity())) else { return };
     if worn {
@@ -1820,30 +1843,6 @@ fn keep_armour(host: &mut dyn ServerHost, p: &PlayerView, worn: bool) {
                 let _ = living.remove_effect(host, key);
             }
         }
-        let mut kept = KEPT_ARMOUR.lock().map(|k| k.get(&p.uuid).cloned()).ok().flatten();
-        let first = kept.is_none();
-        let mut off = Vec::new();
-        let mut now: [Option<ItemStack>; 4] = Default::default();
-        for (i, slot) in ARMOUR_SLOTS.into_iter().enumerate() {
-            let Some(stack) = living.equipment(host, slot).and_then(|g| ItemStack::from_game(host, &g)) else { continue };
-            let allowed = first || kept.as_ref().is_some_and(|k| k[i].as_ref().is_some_and(|was| crate::joon::same(was, &stack)));
-            if allowed {
-                now[i] = Some(stack);
-            } else if matches!(living.set_equipment(host, slot, None), Ok(true)) {
-                off.push(stack);
-            }
-        }
-        if first {
-            kept = Some(now);
-        }
-        if let Some(k) = kept {
-            KEPT_ARMOUR.lock().ok().map(|mut m| m.insert(p.uuid, k));
-        }
-        if !off.is_empty() {
-            crate::give_or_drop(host, p, off);
-        }
-    } else {
-        KEPT_ARMOUR.lock().ok().map(|mut m| m.remove(&p.uuid));
     }
     for (name, attribute, amount) in [(WORN_ARMOUR_ID, "minecraft:armor", f64::from(VIRTUAL_ARMOUR)), (WORN_TOUGHNESS_ID, "minecraft:armor_toughness", f64::from(VIRTUAL_TOUGHNESS))] {
         let Some(id) = mod_api::Identifier::parse_namespaced(name) else { continue };

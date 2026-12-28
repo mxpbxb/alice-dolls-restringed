@@ -1,0 +1,6 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "category": "misc",
+  "ingredients": ["alice_dolls:fire_protect_bauble", "minecraft:blaze_powder", "minecraft:redstone", "minecraft:iron_ingot"],
+  "result": { "id": "alice_dolls:fire_chip" }
+}

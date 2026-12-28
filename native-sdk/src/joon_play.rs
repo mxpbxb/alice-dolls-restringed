@@ -380,7 +380,7 @@ impl Mod {
         // As many as can be: at most a full inventory's worth of rounds.
         let rounds = if many { 36 * 64 } else { 1 };
         let maxes: HashMap<String, u32> =
-            costs.iter().map(|c| (c.item.to_string(), max_stack_size(host, &c.item).unwrap_or(64))).collect();
+            costs.iter().map(|c| (c.item.to_string(), crate::slot_max(host, goals::JOON, &data, &c.item))).collect();
         let mut stock = goals::inventory(doll).unwrap_or_else(|| data.items.clone());
         let (mut done, mut why) = (0, None);
         for _ in 0..rounds {

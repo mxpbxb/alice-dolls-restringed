@@ -39,7 +39,10 @@ pub(crate) fn is_extension(item: &str) -> bool {
 
 /// Whether the doll called `name` takes the extension part `item`.
 pub(crate) fn fits(name: &str, item: &str) -> bool {
-    (name == goals::NITORI && is_extension(item)) || (name == goals::OOEDO && item == crate::OOEDO_CHIP)
+    (name == goals::NITORI && is_extension(item))
+        || (name == goals::OOEDO && item == crate::OOEDO_CHIP)
+        || (item == crate::FIRE_CHIP && name != goals::JOON)
+        || (item == crate::STACK_CHIP && matches!(name, goals::RUSSIA | goals::MOSCOW | goals::JOON | goals::GRAND_GUIGNOL))
 }
 
 // ---------------------------------------------------------------- server

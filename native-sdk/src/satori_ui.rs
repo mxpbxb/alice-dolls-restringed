@@ -373,7 +373,7 @@ pub(crate) fn draw(_host: &dyn ClientHost, d: &mut dyn DrawContext, window: Rect
         Tab::Structures => (format!("She looks within {STRUCTURE_REACH} blocks, and stops"), "rather than make the server lag.".to_owned()),
         Tab::Biomes => (format!("She looks as far as {BIOME_REACH} blocks, and stops"), "rather than make the server lag.".to_owned()),
         Tab::Players if v.on_head => ("A closed third eye can't be read.".to_owned(), "Her answer comes in chat.".to_owned()),
-        Tab::Players => ("Wear her on your head to read minds.".to_owned(), "A closed third eye can't be read.".to_owned()),
+        Tab::Players => ("Wear her on your back to read minds.".to_owned(), "A closed third eye can't be read.".to_owned()),
     };
     let warn = tab == Tab::Players && !v.on_head;
     label(d, &a, [o[0] + 8.0, o[1] + 200.0], if warn { RED } else { DIM });

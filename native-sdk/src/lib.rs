@@ -92,15 +92,41 @@ fn levels_in_form(favour: u32, form_level: u32) -> u32 {
 
 /// How many of anything a slot of a Moscow doll at this favour holds.
 fn moscow_stack(data: &DollData) -> u32 {
-    (MOSCOW_STACK + 2 * levels_in_form(data.favour, data.form_level)).min(MOSCOW_MAX_STACK)
+    (MOSCOW_STACK + 2 * levels_in_form(data.favour, data.form_level)).min(MOSCOW_MAX_STACK) + chip_stack(data)
 }
 
-/// What a slot of `name` holds of anything, when the doll sets it (only Moscow does).
+/// The Storage Chip: 32 more to a stack for the dolls that keep things, two to a doll.
+pub(crate) const STACK_CHIP: &str = "alice_dolls:storage_chip";
+const CHIP_STACK: u32 = 32;
+pub(crate) const STACK_CHIPS: usize = 2;
+/// The Fire Chip: the Fire Protect Bauble's guard, and every third blow of hers burns.
+pub(crate) const FIRE_CHIP: &str = "alice_dolls:fire_chip";
+const FIRE_BAUBLE: &str = "alice_dolls:fire_protect_bauble";
+
+fn chip_stack(data: &DollData) -> u32 {
+    data.extensions.iter().flatten().filter(|s| s.item == STACK_CHIP).count() as u32 * CHIP_STACK
+}
+
+/// How many of `item` one slot of `name`'s holds: her own limit, the item's when she has none, and
+/// never two of what doesn't stack (Moscow's take those as they always have).
+fn slot_max(host: &dyn Host, name: &str, data: &DollData, item: &str) -> u32 {
+    let own = max_stack_size(host, item).unwrap_or(64);
+    match stack_limit(name, data) {
+        Some(limit) if own > 1 || name == goals::MOSCOW || data.phantom => limit,
+        _ => own,
+    }
+}
+
+/// What a slot of `name` holds of anything, when the doll sets it: Moscow does, and Storage Chips.
 fn stack_limit(name: &str, data: &DollData) -> Option<u32> {
     if data.phantom {
-        return Some(tend::PACK_STACK);
+        return Some(tend::PACK_STACK + chip_stack(data));
     }
-    (name == goals::MOSCOW).then(|| moscow_stack(data))
+    if name == goals::MOSCOW {
+        return Some(moscow_stack(data));
+    }
+    let more = chip_stack(data);
+    (more > 0).then_some(64 + more)
 }
 
 /// How many slots `doll` has at this favour: a Moscow doll one more for each level in her form.
@@ -135,6 +161,56 @@ fn grow_items(items: &mut Vec<Option<ItemStack>>, to: usize) -> bool {
 }
 /// `DollBase.getSizeInventory`: one row.
 const INVENTORY: usize = 9;
+/// Grand Guignol's slots, and those of them (the second row) that only take what she has smelted.
+const GUIGNOL_SLOTS: usize = 27;
+const GUIGNOL_OUT: std::ops::Range<usize> = 9..18;
+
+/// Whether slot `i` of `n` of `name`'s is one nothing can be put in: Grand Guignol's output row.
+fn output_slot(name: &str, n: usize, i: usize) -> bool {
+    name == goals::GRAND_GUIGNOL && n >= GUIGNOL_SLOTS && GUIGNOL_OUT.contains(&i)
+}
+
+/// Puts what fits of `stack` in the slots of `name`'s that things may be put in: how many are left.
+fn store_picked(name: &str, items: &mut [Option<ItemStack>], stack: &ItemStack, max: u32) -> u32 {
+    let n = items.len();
+    if !output_slot(name, n, GUIGNOL_OUT.start) {
+        return store_some(items, stack, max);
+    }
+    let left = store_some(&mut items[..GUIGNOL_OUT.start], stack, max);
+    if left == 0 {
+        return 0;
+    }
+    store_some(&mut items[GUIGNOL_OUT.end..goals::shield_slot(n)], &ItemStack { count: left, ..stack.clone() }, max)
+}
+
+fn picked_room(name: &str, items: &[Option<ItemStack>], stack: &ItemStack, max: u32) -> u32 {
+    let n = items.len();
+    if !output_slot(name, n, GUIGNOL_OUT.start) {
+        return room_for(items, stack, max);
+    }
+    room_for(&items[..GUIGNOL_OUT.start], stack, max) + room_for(&items[GUIGNOL_OUT.end..goals::shield_slot(n)], stack, max)
+}
+
+/// Whether `item` grows into a tree: Germany keeps a stack's worth of each to plant.
+fn is_sapling(item: &str) -> bool {
+    item.ends_with("_sapling") || item.ends_with("_propagule") || matches!(item, "minecraft:crimson_fungus" | "minecraft:warped_fungus")
+}
+const SAPLINGS_KEPT: u32 = 64;
+
+/// How many of slot `i`'s `stack` the doll `name` holds on to when it empties itself: Germany the
+/// first 64 of each sapling (`kept` counts them), Grand Guignol what is still to be smelted.
+fn holds_back(host: &mut dyn ServerHost, id: u32, name: &str, n: usize, i: usize, stack: &ItemStack, kept: &mut HashMap<String, u32>) -> u32 {
+    if name == goals::GERMANY && is_sapling(&stack.item) {
+        let had = kept.entry(stack.item.to_string()).or_default();
+        let more = stack.count.min(SAPLINGS_KEPT.saturating_sub(*had));
+        *had += more;
+        return more;
+    }
+    if name == goals::GRAND_GUIGNOL && !output_slot(name, n, i) && smelted(host, id, stack).is_some() {
+        return stack.count;
+    }
+    0
+}
 
 /// One of the dolls: the name that makes a doll mob this doll, its item, its texture, what it holds
 /// (`getHeldItem`, empty for nothing), how many slots its inventory has (`getSizeInventory`), and
@@ -175,7 +251,8 @@ static DOLLS: [Doll; 24] = [
     Doll { slots: 36, ..base(goals::RUSSIA, "alice_dolls:russia_doll", "alice_dolls:entity/russia", "minecraft:chest") },
     // Moscow: Russia set in diamonds, with two rows more, stacks of 128, and a doll to look after.
     Doll { slots: 54, ..base(goals::MOSCOW, "alice_dolls:moscow_doll", "alice_dolls:entity/russia", "minecraft:ender_chest") },
-    base(goals::GRAND_GUIGNOL, "alice_dolls:grand_guignol_doll", "alice_dolls:entity/grandguignol", ""),
+    // Grand Guignol: a row to smelt from, a row for what comes of it, and four more to smelt.
+    Doll { slots: GUIGNOL_SLOTS, ..base(goals::GRAND_GUIGNOL, "alice_dolls:grand_guignol_doll", "alice_dolls:entity/grandguignol", "") },
     // The extras carry two rows. Their items were thKaguya's: Lunatic has Aya's fan, Yuuka's
     // parasol and a gohei (its Miko Stick); Marisa's Mini-Hakkero is this mod's own.
     Doll {
@@ -502,6 +579,8 @@ struct DollData {
     phantom: bool,
     hostile: bool,
     guignol: bool,
+    /// A phantom clone's original, by its own id (`tag`); 0 for every other doll.
+    copy_of: u64,
 }
 
 impl Default for DollData {
@@ -535,6 +614,7 @@ impl Default for DollData {
             phantom: false,
             hostile: false,
             guignol: false,
+            copy_of: 0,
         }
     }
 }
@@ -616,6 +696,9 @@ fn encode(data: &DollData) -> Result<Compound, AttachmentError> {
     }
     if data.guignol {
         tag.insert("guignol".into(), Tag::Int(1));
+    }
+    if data.copy_of != 0 {
+        tag.insert("copy_of".into(), Tag::Long(data.copy_of as i64));
     }
     Ok(tag)
 }
@@ -708,6 +791,7 @@ fn decode(tag: &Compound) -> Result<DollData, AttachmentError> {
         phantom: matches!(tag.get(&"phantom".into()), Some(Tag::Int(1))),
         hostile: matches!(tag.get(&"hostile".into()), Some(Tag::Int(1))),
         guignol: matches!(tag.get(&"guignol".into()), Some(Tag::Int(1))),
+        copy_of: long("copy_of").unwrap_or(0),
     };
     fit_baubles(&mut data);
     Ok(data)
@@ -800,6 +884,42 @@ fn strong_mode(name: &str) -> Option<u8> {
         goals::MARISA => Some(goals::STRONG_RIDE),
         _ => None,
     }
+}
+
+/// The special mode doll `name` goes to next from `mode`: each she has in turn, then standby. None
+/// for a doll with none.
+fn next_secret(name: &str, mode: u8) -> Option<u8> {
+    let round: &[u8] = match name {
+        goals::DIAMOND_HORAI | goals::NETHERITE_HORAI => &[goals::SECRET, goals::SECRET_ALL, goals::GIGA],
+        goals::PATCHOULI => &[goals::SNIPE],
+        goals::YUUKA => &[goals::BLOOM],
+        n if is_horai(n) => &[goals::GIGA],
+        n => return strong_mode(n).map(|s| if s == mode { goals::STANDBY } else { s }),
+    };
+    Some(match round.iter().position(|m| *m == mode) {
+        Some(i) => round.get(i + 1).copied().unwrap_or(goals::STANDBY),
+        None => round[0],
+    })
+}
+
+/// Puts doll `id` into `mode` as a click with its item would.
+fn enter_secret(host: &mut dyn ServerHost, id: u32, data: &mut DollData, mode: u8) {
+    let place = host.entity(id).and_then(|e| Some((e.position(host)?, e.level(host)?.dimension_id().to_owned())));
+    data.giga = None;
+    if let Some((at, dimension)) = place {
+        match mode {
+            goals::GIGA => data.giga = Some(goals::giga_corner(at.map(|c| c.floor() as i32))),
+            goals::STRONG_PATROL => data.anchor = nearest_anchor(&dimension, data.owner, at),
+            _ => {}
+        }
+    } else if mode == goals::GIGA {
+        return;
+    }
+    data.mode = mode;
+    if mode != goals::STANDBY {
+        data.enabled = true;
+    }
+    say(host, id, data, 1, mode_name(mode));
 }
 
 fn mode_name(mode: u8) -> &'static str {
@@ -1604,7 +1724,7 @@ fn bauble_guards(bauble: &str, damage_type: &str) -> bool {
         "arrow" | "trident" | "mob_projectile" | "fireball" | "unattributed_fireball" | "wither_skull" | "thrown" | "spit" | "wind_charge" | "fireworks"
     );
     match bauble {
-        "alice_dolls:fire_protect_bauble" => {
+        FIRE_BAUBLE | FIRE_CHIP => {
             matches!(ty, "in_fire" | "on_fire" | "lava" | "hot_floor" | "campfire" | "fireball" | "unattributed_fireball")
         }
         "alice_dolls:explosion_protect_bauble" => matches!(ty, "explosion" | "player_explosion" | "fireworks" | "bad_respawn_point"),
@@ -1615,6 +1735,17 @@ fn bauble_guards(bauble: &str, damage_type: &str) -> bool {
         "alice_dolls:nimble_fabric" => projectile,
         _ => false,
     }
+}
+
+/// What the dolls with a Fire Chip set alight, for the end of the tick, and the blows each has struck.
+static BURN: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+static BLOWS: LazyLock<Mutex<HashMap<u32, u8>>> = LazyLock::new(Default::default);
+/// Four seconds alight, as a level of Fire Aspect.
+const BURN_TICKS: i32 = 80;
+
+fn third_blow(struck: &mut u8) -> bool {
+    *struck = (*struck + 1) % 3;
+    *struck == 0
 }
 
 /// Each doll riding on a head: the entity id of the player it sits on, for the damage hook, which
@@ -1707,6 +1838,19 @@ fn glazed(short: &str) -> Option<&'static str> {
 /// the camera is further off and it is.
 const RIDE_HIDE_RANGE: f64 = 1.5;
 
+/// What one of `stack` smelts into: the game's furnace recipe for it, else the original's list.
+fn smelted(host: &mut dyn ServerHost, id: u32, stack: &ItemStack) -> Option<ItemStack> {
+    let mut one = stack.clone();
+    one.count = 1;
+    let found = one.to_game(host).and_then(|one| {
+        let level = host.entity(id)?.level(host)?;
+        let smelting = mod_api::Identifier::parse("minecraft:smelting").ok()?;
+        let recipe = level.recipe_for(host, &smelting, &mod_api::RecipeInput::Single(one)).ok()??;
+        ItemStack::from_game(host, &recipe.output)
+    });
+    found.or_else(|| stack.extra.is_none().then(|| cooked(&stack.item)).flatten().map(|out| ItemStack::new(out, 1)))
+}
+
 const COOK_TICKS: u32 = 200;
 static COOK_TICKS_LEFT: LazyLock<Mutex<HashMap<u32, u32>>> = LazyLock::new(Default::default);
 
@@ -1716,33 +1860,40 @@ fn cook(host: &mut dyn ServerHost, id: u32) {
         *n = (*n + 1) % COOK_TICKS;
         *n == 0
     });
-    if !due || goals::chest_open() == Some(id) {
+    if !due {
         return;
     }
     let holder = Holder::Entity(id);
     let mut data = DOLL.get(host, holder).unwrap_or_default();
-    let mut items = goals::inventory(id).unwrap_or_else(|| data.items.clone());
-    let Some((slot, result)) = items
-        .iter()
-        .enumerate()
-        .find_map(|(i, s)| s.as_ref().filter(|s| s.count > 0 && s.extra.is_none()).and_then(|s| Some((i, cooked(&s.item)?))))
-    else {
-        return;
-    };
-    let out = ItemStack::new(result, 1);
-    let max = max_stack_size(host, result).unwrap_or(64);
-    // Room for what it makes, counting the slot the last of the raw item leaves empty.
-    let last = items[slot].as_ref().is_some_and(|s| s.count == 1);
-    if room_for(&items, &out, max) == 0 && !last {
-        return;
+    // Open, what she carries is the screen's: she smelts on, and the screen shows it.
+    let open = goals::chest_open() == Some(id);
+    let mut items = if open { data.items.clone() } else { goals::inventory(id).unwrap_or_else(|| data.items.clone()) };
+    if items.len() < GUIGNOL_SLOTS {
+        if open {
+            return;
+        }
+        grow_items(&mut items, GUIGNOL_SLOTS);
     }
+    let n = items.len();
+    // The first thing she can smelt whose result has room in the output row.
+    let mut found = None;
+    for i in (0..goals::shield_slot(n)).filter(|i| !GUIGNOL_OUT.contains(i)) {
+        let Some(s) = items[i].as_ref().filter(|s| s.count > 0) else { continue };
+        let Some(out) = smelted(host, id, s) else { continue };
+        let max = cook_stack(host, &data, &out.item);
+        if room_for(&items[GUIGNOL_OUT], &out, max) >= out.count {
+            found = Some((i, out, max));
+            break;
+        }
+    }
+    let Some((slot, out, max)) = found else { return };
     if let Some(s) = items[slot].as_mut() {
         s.count -= 1;
         if s.count == 0 {
             items[slot] = None;
         }
     }
-    store_some(&mut items, &out, max);
+    store_some(&mut items[GUIGNOL_OUT], &out, max);
     data.items = items;
     goals::put_inventory(id, data.items.clone());
     if let Some(doll) = doll_of(host, id) {
@@ -1752,6 +1903,11 @@ fn cook(host: &mut dyn ServerHost, id: u32) {
         doll_sound(host, id, "minecraft:block.furnace.fire_crackle", at, 0.5, 1.0);
     }
     let _ = DOLL.set(host, holder, data);
+}
+
+/// How many of `item` a slot of Grand Guignol's holds.
+fn cook_stack(host: &dyn Host, data: &DollData, item: &str) -> u32 {
+    slot_max(host, goals::GRAND_GUIGNOL, data, item)
 }
 
 /// The head a mob of `kind` leaves when a doll kills it: only the mobs that have one in the game.
@@ -2180,10 +2336,9 @@ fn count_big(host: &mut dyn ServerHost) {
     for player in viewers {
         let Some((doll, _)) = OPEN.lock().ok().and_then(|o| o.get(&player).copied()) else { continue };
         let Some((offset, view)) = GRID_OPEN.lock().ok().and_then(|g| g.get(&player).copied()) else { continue };
-        if !doll_of(host, doll).is_some_and(|d| d.name == goals::MOSCOW) {
-            continue;
-        }
+        let Some(name) = doll_of(host, doll).map(|d| d.name) else { continue };
         let Ok(data) = DOLL.get(host, Holder::Entity(doll)) else { continue };
+        let deep = stack_limit(name, &data).is_some();
         let h: &dyn Host = host;
         let big: Vec<(u16, String, u32)> = (0..view)
             .filter_map(|i| {
@@ -2196,6 +2351,7 @@ fn count_big(host: &mut dyn ServerHost) {
             && v.title != doll_menu::ENDER_TITLE
         {
             v.big = big;
+            v.deep = deep;
         }
     }
 }
@@ -2330,8 +2486,9 @@ fn goliath_in_sight(host: &mut dyn ServerHost, player: &PlayerView) -> Option<u3
 static PENDING: Mutex<Vec<(u128, u32)>> = Mutex::new(Vec::new());
 
 /// The bauble items in a doll's grid, by name.
-fn worn_names(baubles: &[Option<ItemStack>]) -> Vec<std::sync::Arc<str>> {
-    baubles.iter().flatten().filter(|s| goals::is_bauble(&s.item)).map(|s| std::sync::Arc::from(s.item.as_str())).collect()
+fn worn_names(data: &DollData) -> Vec<std::sync::Arc<str>> {
+    let chips = data.extensions.iter().flatten().filter(|s| s.item == FIRE_CHIP);
+    data.baubles.iter().flatten().filter(|s| goals::is_bauble(&s.item)).chain(chips).map(|s| std::sync::Arc::from(s.item.as_str())).collect()
 }
 
 /// The four rows of the bauble grid in a chest screen: its baubles in the middle four columns, panes
@@ -3099,7 +3256,7 @@ impl Mod {
     fn pocket(&self, host: &mut dyn ServerHost, player: &PlayerView, ids: &[u32]) {
         let (mut asked, mut waiting) = (0, 0);
         for &id in ids {
-            if known(id).is_none_or(|k| k.owner != player.uuid) || goals::chest_open() == Some(id) {
+            if known(id).is_none_or(|k| k.owner != player.uuid) || goals::chest_open() == Some(id) || tend::is_clone(id) {
                 continue;
             }
             asked += 1;
@@ -3216,7 +3373,6 @@ impl Mod {
         let mut mine = goals::inventory(to).unwrap_or_else(|| data.items.clone());
         let n = mine.len();
         let general = if n > goals::ARMOUR_SLOTS { goals::shield_slot(n) } else { n };
-        let stack = stack_limit(target.name, &data);
         let (mut moved, mut full) = (0, false);
         for &source in from {
             if source == to || goals::chest_open() == Some(source) {
@@ -3238,8 +3394,8 @@ impl Mod {
                 if kept {
                     continue;
                 }
-                let max = stack.unwrap_or_else(|| max_stack_size(host, &s.item).unwrap_or(64));
-                let left = store_some(&mut mine[..general], s, max);
+                let max = slot_max(host, target.name, &data, &s.item);
+                let left = if output_slot(target.name, n, GUIGNOL_OUT.start) { store_picked(target.name, &mut mine, s, max) } else { store_some(&mut mine[..general], s, max) };
                 full |= left > 0;
                 if left < s.count {
                     moved += 1;
@@ -3481,8 +3637,10 @@ impl Mod {
         let mut moved = 0;
         // It keeps its first stack of food to eat from; only food past that goes in the chest.
         let mut kept_food = false;
+        let name = doll_of(host, id).map_or("", |d| d.name);
+        let mut back = HashMap::new();
         for (i, slot) in items.iter_mut().enumerate() {
-            let Some(stack) = slot.take() else { continue };
+            let Some(mut stack) = slot.take() else { continue };
             let first_food = !kept_food && goals::food_heal(&stack.item).is_some();
             kept_food |= first_food;
             // The dolls it carries (Alice's stored ones) stay with it, as when items are sent.
@@ -3490,6 +3648,13 @@ impl Mod {
                 *slot = Some(stack);
                 continue;
             }
+            let held = holds_back(host, id, name, n, i, &stack, &mut back);
+            if held >= stack.count {
+                *slot = Some(stack);
+                continue;
+            }
+            stack.count -= held;
+            let keep = (held > 0).then(|| ItemStack { count: held, ..stack.clone() });
             let mut rest = Some(stack);
             for (p, face) in &chests {
                 let Some(s) = rest.take() else { break };
@@ -3499,7 +3664,10 @@ impl Mod {
                     moved += 1;
                 }
             }
-            *slot = rest;
+            *slot = match (keep, rest) {
+                (Some(k), Some(r)) => Some(ItemStack { count: k.count + r.count, ..r }),
+                (k, r) => k.or(r),
+            };
         }
         if moved == 0 {
             return;
@@ -3602,6 +3770,25 @@ impl Mod {
     /// Gives doll `id` `points` of favour: on a new level it says so, heals to its new health, and
     /// a Horai or Goliath three levels into its form grows into the next. The caller saves `data`.
     fn add_favour(&self, host: &mut dyn ServerHost, id: u32, data: &mut DollData, points: u32) {
+        // What a phantom clone earns is its original's.
+        if tend::is_clone(id) {
+            if let Some(of) = tend::original_of(id) {
+                self.at_doll(
+                    host,
+                    of,
+                    ORDER_WAIT,
+                    Box::new(move |m: &Mod, host: &mut dyn ServerHost| {
+                        let holder = Holder::Entity(of);
+                        if DOLL.has(host, holder).unwrap_or(false) {
+                            let mut data = DOLL.get(host, holder).unwrap_or_default();
+                            m.add_favour(host, of, &mut data, points);
+                            let _ = DOLL.set(host, holder, data);
+                        }
+                    }),
+                );
+            }
+            return;
+        }
         let before = favour_level(data.favour).0;
         data.favour = data.favour.saturating_add(points);
         let after = favour_level(data.favour).0;
@@ -4391,7 +4578,7 @@ impl Mod {
         if goals::chest_open() == Some(id) {
             return;
         }
-        let stack = moscow.then(|| moscow_stack(data));
+        let name = if moscow { goals::MOSCOW } else { goals::RUSSIA };
         let Some(e) = host.entity(id) else { return };
         let (Some(a), Some(level)) = (e.position(host), e.level(host)) else { return };
         let dimension = level.dimension_id().to_owned();
@@ -4422,6 +4609,8 @@ impl Mod {
             let n = theirs.len();
             let mut kept_food = false;
             let mut took = false;
+            let their_name = doll_of(host, target).map_or("", |d| d.name);
+            let mut back = HashMap::new();
             for (i, slot) in theirs.iter_mut().enumerate() {
                 let Some(s) = slot.as_mut() else { continue };
                 let first_food = !kept_food && goals::food_heal(&s.item).is_some();
@@ -4434,8 +4623,13 @@ impl Mod {
                 if kept {
                     continue;
                 }
-                let max = stack.unwrap_or_else(|| max_stack_size(host, &s.item).unwrap_or(64));
-                let left = store_some(&mut mine, s, max);
+                let held = holds_back(host, target, their_name, n, i, s, &mut back);
+                if held >= s.count {
+                    continue;
+                }
+                let max = slot_max(host, name, data, &s.item);
+                let part = ItemStack { count: s.count - held, ..s.clone() };
+                let left = held + store_some(&mut mine, &part, max);
                 if left < s.count {
                     moved += 1;
                     took = true;
@@ -4581,10 +4775,14 @@ impl Mod {
             let fe = goals::energy(id).unwrap_or(data.energy);
             host.action_bar(player, Text::literal(format!("Nitori: {fe} / {} FE · her battery slot (the middle bauble cell) and chips are in her menu", goals::energy_cap(id))));
         } else if size > goals::ARMOUR_SLOTS + 1 && !joon {
-            host.action_bar(player, Text::literal("Last 4 slots: armour (helmet last) · the one before: shield · baubles: in her menu"));
+            host.action_bar(player, Text::literal(if name == goals::GRAND_GUIGNOL {
+                "First row: to smelt · second row: smelted, take only · last 5: shield and armour"
+            } else {
+                "Last 4 slots: armour (helmet last) · the one before: shield · baubles: in her menu"
+            }));
         }
         if let Ok(mut views) = MENU_VIEWS.lock() {
-            views.insert(player, net::Menu { title, total: size, offset, view, empty: vec![false; view], switch_window: switch.then_some(window), big: Vec::new(), big_clicks: true });
+            views.insert(player, net::Menu { title, total: size, offset, view, empty: vec![false; view], switch_window: switch.then_some(window), big: Vec::new(), big_clicks: true, deep: false });
         }
         if carried {
             return;
@@ -4602,7 +4800,7 @@ impl Mod {
             return;
         };
         if let Ok(mut views) = MENU_VIEWS.lock() {
-            let view = net::Menu { title: doll_menu::ENDER_TITLE.into(), total: 0, offset: 0, view: 27, empty: vec![false; 27], switch_window: None, big: Vec::new(), big_clicks: true };
+            let view = net::Menu { title: doll_menu::ENDER_TITLE.into(), total: 0, offset: 0, view: 27, empty: vec![false; 27], switch_window: None, big: Vec::new(), big_clicks: true, deep: false };
             views.insert(player, view);
         }
     }
@@ -4809,6 +5007,7 @@ fn collect(host: &mut dyn ServerHost, id: u32, moscow: bool, around: Option<[f64
     if let Some(live) = goals::inventory(id) {
         data.items = live;
     }
+    let name = doll_of(host, id).map_or("", |d| d.name);
     // While its owner has it open, what Russia carries is the chest screen's.
     let can_take = goals::chest_open() != Some(id);
     let mut taken = Vec::new();
@@ -4817,8 +5016,8 @@ fn collect(host: &mut dyn ServerHost, id: u32, moscow: bool, around: Option<[f64
         if item.stack.count == 0 || goals::is_doll_item(&item.stack.item) {
             continue;
         }
-        let max = if moscow { moscow_stack(&data) } else { max_stack_size(host, &item.stack.item).unwrap_or(64) };
-        if room_for(&data.items, &item.stack, max) == 0 {
+        let max = slot_max(host, name, &data, &item.stack.item);
+        if picked_room(name, &data.items, &item.stack, max) == 0 {
             continue;
         }
         let d = item.position;
@@ -4829,7 +5028,7 @@ fn collect(host: &mut dyn ServerHost, id: u32, moscow: bool, around: Option<[f64
             if moscow {
                 compact(&mut items, max);
             }
-            let left = store_some(&mut items, &item.stack, max);
+            let left = store_picked(name, &mut items, &item.stack, max);
             let mut rest = item.stack.clone();
             rest.count = left;
             // Only once the item on the ground is changed does Russia have it: nothing is copied.
@@ -5942,7 +6141,7 @@ impl Hooks for Mod {
                 return Flow::Cancel;
             }
             if let Some(view) = CLIENT_MENU.lock().ok().and_then(|v| v.clone())
-                && view.title.starts_with(goals::MOSCOW)
+                && (view.deep || view.title.starts_with(goals::MOSCOW))
                 && view.view > 0
             {
                 if view.big_clicks
@@ -6406,7 +6605,7 @@ impl Hooks for Mod {
         if let Some(id) = inventory.or(bauble).filter(|id| worn::carried(*id).is_none()) {
             if let Ok(data) = DOLL.get(host, Holder::Entity(id)) {
                 goals::put_inventory(id, data.items.clone());
-                goals::set_baubles(id, worn_names(&data.baubles));
+                goals::set_baubles(id, worn_names(&data));
                 if let Some(doll) = doll_of(host, id) {
                     remember(id, doll, &data);
                 }
@@ -6520,6 +6719,12 @@ impl Hooks for Mod {
             }
         }
         stacking::server_tick(host);
+        let burn = BURN.lock().map(|mut b| std::mem::take(&mut *b)).unwrap_or_default();
+        for id in burn {
+            if let Some(e) = host.entity(id) {
+                let _ = e.set_remaining_fire_ticks(host, BURN_TICKS);
+            }
+        }
         satori::server_tick(host);
         remote::server_tick(host);
         possess::server_tick(host);
@@ -7085,7 +7290,11 @@ impl Hooks for Mod {
         // Its level is in place now: what waited for it.
         self.run_later(host, id);
         let mut data = DOLL.get(host, holder).unwrap_or_default();
-        if data.phantom && !tend::is_phantom(id) && !tend::is_clone(id) {
+        if data.phantom
+            && !tend::is_phantom(id)
+            && !tend::is_clone(id)
+            && !host.entity(id).and_then(|e| e.level(host)).map(|l| l.dimension_id().to_owned()).is_some_and(|d| tend::clone_back(id, &data, &d))
+        {
             forget(id);
             if let Some(e) = host.entity(id) {
                 e.remove(host, mod_api::RemovalReason::Discarded);
@@ -7216,7 +7425,7 @@ impl Hooks for Mod {
         }
         goals::set_keep_rock(id, data.keep_rock);
         if GRID_OPEN.lock().is_ok_and(|g| g.is_empty()) && !BAUBLE_OPEN.lock().is_ok_and(|o| o.values().any(|(d, _)| *d == id)) {
-            goals::set_baubles(id, worn_names(&data.baubles));
+            goals::set_baubles(id, worn_names(&data));
         }
         // Aya on her owner's head: Speed II and Jump Boost II.
         // Patchouli on her owner's head: Slowness while she rides.
@@ -7545,6 +7754,13 @@ impl Hooks for Mod {
             }
         }
         caster_enchants::on_hurt(event);
+        if event.container.new_damage() > 0.0
+            && let (Ok(victim), Ok(striker)) = (u32::try_from(event.entity), u32::try_from(event.source.causing))
+            && goals::wears(striker, FIRE_CHIP)
+            && BLOWS.lock().is_ok_and(|mut b| third_blow(b.entry(striker).or_default()))
+        {
+            BURN.lock().ok().map(|mut b| b.push(victim));
+        }
         // A golem a player strikes: her doll on their hotbar fights it too.
         if matches!(event.kind, "minecraft:iron_golem" | "minecraft:snow_golem")
             && event.container.new_damage() > 0.0
@@ -7790,7 +8006,7 @@ impl Hooks for Mod {
         if let Some(slot) = data.baubles.iter_mut().find(|s| s.as_ref().is_some_and(|s| s.item == bauble.as_ref())) {
             *slot = None;
         }
-        goals::set_baubles(id, worn_names(&data.baubles));
+        goals::set_baubles(id, worn_names(&data));
         let _ = DOLL.set(host, holder, data);
         if let Some(at) = host.entity(id).and_then(|e| e.position(host)) {
             doll_sound(host, id, "minecraft:item.totem.use", at, 1.0, 1.0);
@@ -7804,6 +8020,18 @@ impl Hooks for Mod {
     fn mob_effect_applicable(&self, host: &mut dyn ServerHost, event: &mut mod_api::MobEffectApplicableEvent) -> Option<mod_api::EffectApplicable> {
         stacking::landing(host, event.entity, event.effect);
         None
+    }
+
+    /// A Netherite Horai with a player: a level of Fortune on whatever they mine.
+    fn enchanted_block_loot(&self, level: &dyn mod_api::LevelHost, event: &mut mod_api::EnchantedBlockLootEvent<'_>) {
+        let _ = level;
+        if event.enchantment.to_string() == "minecraft:fortune"
+            && let Some(miner) = event.entity
+            && let Some(player) = PLAYER_IDS.lock().ok().and_then(|ids| ids.get(&miner.id()).copied())
+            && worn::with(player, goals::NETHERITE_HORAI)
+        {
+            event.level += 1;
+        }
     }
 
     /// Draws the doll's own model.
@@ -8121,6 +8349,31 @@ mod tests {
     }
 
     #[test]
+    fn special_modes_go_round_to_standby() {
+        let round = |name, mut mode| {
+            let mut seen = Vec::new();
+            while let Some(next) = next_secret(name, mode) {
+                seen.push(next);
+                if next == goals::STANDBY {
+                    break;
+                }
+                mode = next;
+            }
+            seen
+        };
+        assert_eq!(round(goals::NETHERITE_HORAI, goals::FOLLOW), [goals::SECRET, goals::SECRET_ALL, goals::GIGA, goals::STANDBY]);
+        assert_eq!(round(goals::HORAI, goals::STANDBY), [goals::GIGA, goals::STANDBY]);
+        assert_eq!(round(goals::REIMU, goals::PATROL), [goals::STRONG_PATROL, goals::STANDBY]);
+        assert!(next_secret(goals::MOSCOW, goals::PATROL).is_none());
+    }
+
+    #[test]
+    fn a_phantom_clone_remembers_its_original() {
+        let data = DollData { phantom: true, copy_of: 0xF000_0000_0000_0007, ..DollData::default() };
+        assert_eq!(decode(&encode(&data).unwrap()).unwrap().copy_of, data.copy_of);
+    }
+
+    #[test]
     fn doll_limits() {
         assert_eq!(doll_limit(goals::DIAMOND_HORAI), Some(("Horai Doll", 1)));
         assert_eq!(doll_limit(goals::MARISA).map(|l| l.1), Some(2));
@@ -8182,6 +8435,41 @@ mod tests {
     }
 
     #[test]
+    fn guignol_smelts_from_one_row_to_the_other() {
+        let g = goals::GRAND_GUIGNOL;
+        assert!(output_slot(g, 27, 9) && output_slot(g, 27, 17));
+        assert!(!output_slot(g, 27, 8) && !output_slot(g, 27, 18) && !output_slot(goals::RUSSIA, 36, 9));
+        let mut items = vec![None; 27];
+        let ore = |n| ItemStack::new("minecraft:raw_iron", n);
+        // Thirteen slots to put things in, nine over and four under the output row.
+        assert_eq!(picked_room(g, &items, &ore(1), 64), 13 * 64);
+        assert_eq!(store_picked(g, &mut items, &ore(1000), 64), 1000 - 13 * 64);
+        assert!(items[GUIGNOL_OUT].iter().all(Option::is_none) && items[22..].iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn chips_deepen_stacks_and_burn() {
+        let chips = |n: usize| {
+            let mut e = vec![None; remote::SLOTS];
+            e[..n].fill(Some(ItemStack::new(STACK_CHIP, 1)));
+            DollData { extensions: e, ..DollData::default() }
+        };
+        assert_eq!([0, 1, 2].map(|n| stack_limit(goals::RUSSIA, &chips(n))), [None, Some(96), Some(128)]);
+        assert_eq!(stack_limit(goals::MOSCOW, &chips(2)), Some(stack_limit(goals::MOSCOW, &chips(0)).unwrap() + 64));
+        assert!(bauble_guards(FIRE_CHIP, "minecraft:lava") && !bauble_guards(FIRE_CHIP, "minecraft:fall"));
+        let mut n = 0;
+        assert_eq!([(); 6].map(|_| third_blow(&mut n)), [false, false, true, false, false, true]);
+        assert!(remote::fits(goals::JOON, STACK_CHIP) && !remote::fits(goals::JOON, FIRE_CHIP));
+        assert!(remote::fits(goals::SHANGHAI, FIRE_CHIP) && !remote::fits(goals::SHANGHAI, STACK_CHIP));
+    }
+
+    #[test]
+    fn germany_keeps_what_she_plants() {
+        assert!(["minecraft:oak_sapling", "minecraft:mangrove_propagule", "minecraft:warped_fungus"].iter().all(|i| is_sapling(i)));
+        assert!(!is_sapling("minecraft:oak_log") && !is_sapling("minecraft:red_mushroom"));
+    }
+
+    #[test]
     fn a_dolls_data_survives_saving() {
         let mut items = vec![None; INVENTORY];
         items[3] = Some(ItemStack::new("minecraft:torch", 12));
@@ -8206,6 +8494,7 @@ mod tests {
             form: goals::SHANGHAI.into(),
             giga: Some([-10, 63, 200]),
             tag: 77,
+            copy_of: 78,
             standby_at: Some([4, 70, -9]),
             standby_in: Some("minecraft:the_nether".to_owned()),
             energy: 31_500,

@@ -18,6 +18,8 @@ const TICKS: i32 = 60;
 struct Boost {
     /// The doll's own amplifier.
     base: i32,
+    /// When a doll last gave it at that amplifier: of two dolls that give it, the stronger counts.
+    based: u32,
     icon: bool,
     /// The amplifier last given, and the tick it runs out.
     ours: Option<i32>,
@@ -25,6 +27,20 @@ struct Boost {
     /// The same effect from elsewhere: its amplifier and the tick it ends (`u32::MAX`: never).
     other: Option<(i32, u32)>,
 }
+
+/// Whether an effect is one given here: short, and ambient. A beacon's is longer, a potion's isn't
+/// ambient. So hers is known for hers after a relog, a restart or another doll's giving it, and
+/// never piles onto itself.
+fn from_a_doll(ambient: bool, duration: i32) -> bool {
+    ambient && (0..=TICKS).contains(&duration)
+}
+
+/// Of two dolls that give the same effect, the stronger: the weaker counts once she hasn't given it
+/// for longer than they take turns.
+fn strongest(base: i32, based: u32, amplifier: i32, now: u32) -> (i32, u32) {
+    if amplifier < base && now.saturating_sub(based) <= TURN { (base, based) } else { (amplifier, now) }
+}
+const TURN: u32 = 25;
 
 static BOOSTS: LazyLock<Mutex<HashMap<(u128, String), Boost>>> = LazyLock::new(Default::default);
 /// Set while a doll's effect is being given, so its own landing isn't taken for another's.
@@ -58,15 +74,17 @@ pub(crate) fn give(host: &mut dyn ServerHost, owner: u128, effect: &str, amplifi
     let now = now();
     let current = living.effect(host, key);
     let Ok(mut all) = BOOSTS.lock() else { return };
-    let b = all.entry((owner, effect.to_owned())).or_insert(Boost { base: amplifier, icon, ours: None, until: 0, other: None });
+    let b = all.entry((owner, effect.to_owned())).or_insert(Boost { base: amplifier, based: now, icon, ours: None, until: 0, other: None });
+    let (amplifier, based) = strongest(b.base, b.based, amplifier, now);
     b.base = amplifier;
+    b.based = based;
     b.icon = icon;
     if b.other.is_some_and(|(_, end)| end <= now) {
         b.other = None;
     }
     // Another's on top, stronger or longer than a doll's ever is: read it.
     if let Some(cur) = current
-        && (b.ours != Some(cur.amplifier) || cur.duration > TICKS || cur.duration < 0 || b.until <= now)
+        && !from_a_doll(cur.ambient, cur.duration)
     {
         note_other(b, cur.amplifier, cur.duration, now);
     }
@@ -114,7 +132,9 @@ pub(crate) fn server_tick(host: &mut dyn ServerHost) {
         let again = {
             let Ok(mut all) = BOOSTS.lock() else { continue };
             let Some(b) = all.get_mut(&(uuid, name.clone())) else { continue };
-            if let Some(cur) = current {
+            if let Some(cur) = current
+                && !from_a_doll(cur.ambient, cur.duration)
+            {
                 note_other(b, cur.amplifier, cur.duration, now());
             }
             (b.base, b.icon)
@@ -126,6 +146,17 @@ pub(crate) fn server_tick(host: &mut dyn ServerHost) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hers_never_piles_onto_itself() {
+        assert!(from_a_doll(true, 60) && from_a_doll(true, 1));
+        // A beacon's, a potion's, one without end.
+        assert!(!from_a_doll(true, 340) && !from_a_doll(false, 40) && !from_a_doll(true, -1));
+        // A Horai (0) beside a Diamond Horai (1): hers stays Haste II, until the Diamond one is gone.
+        assert_eq!(strongest(1, 100, 0, 110), (1, 100));
+        assert_eq!(strongest(1, 100, 0, 130), (0, 130));
+        assert_eq!(strongest(0, 100, 1, 110), (1, 110));
+    }
 
     #[test]
     fn levels_add_up() {

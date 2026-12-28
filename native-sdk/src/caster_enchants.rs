@@ -44,7 +44,7 @@ pub(crate) const GOHEIS: [&str; 4] = [
 ];
 
 /// Every caster, the goheis first: as the caster tag lists them.
-pub(crate) const CASTERS: [&str; 21] = [
+pub(crate) const CASTERS: [&str; 22] = [
     "thkaguyamod:hakurei_gohei",
     "thkaguyamod:miko_stick",
     "thkaguyamod:maid_gohei",
@@ -66,6 +66,7 @@ pub(crate) const CASTERS: [&str; 21] = [
     "lunatic:purification_rod",
     "lunatic:hauchiwa_fan",
     "lunatic:lampad_torch",
+    "lunatic:patchouli_grimoire",
 ];
 
 /// The levels that work, capped as the enchantments are.

@@ -49,5 +49,7 @@
   "item.alice_dolls.alice_lance": "Alice's Lance",
   "item.alice_dolls.pacifier": "Age Regression Bauble",
   "item.alice_dolls.pacifier.tip": "Lets an evolved doll take an earlier form and keep its level.",
+  "item.alice_dolls.storage_chip": "Storage Chip",
+  "item.alice_dolls.fire_chip": "Fire Chip",
   "item.alice_dolls.ooedo_chip": "Ooedo Chip"
 }

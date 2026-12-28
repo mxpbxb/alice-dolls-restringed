@@ -1727,7 +1727,14 @@ struct CutTree {
     last: bool,
     /// The logs cut on the layer being felled, and whether the ground under each takes a sapling.
     layer: Vec<([i32; 3], bool)>,
+    /// Where trees stood that she had no sapling for yet, and which each wants.
+    stumps: Vec<([i32; 3], &'static str)>,
 }
+
+/// The most stumps she remembers.
+const STUMPS: usize = 64;
+/// How far off she plants one.
+const STUMP_RANGE: i32 = 24;
 
 /// The sapling a log grows from (a mangrove's propagule, a crimson or warped stem's fungus): oak
 /// log, oak sapling, and so on for any wood named that way.
@@ -1750,6 +1757,31 @@ fn sapling_for(log: &str) -> Option<&'static str> {
 }
 
 impl CutTree {
+    /// Plants what she now has saplings for where trees stood. A spot built on, or whose ground is
+    /// gone, is forgotten.
+    fn plant_stumps(&mut self, m: &Mob, cx: &mut Cx) {
+        let at = eye_block(m);
+        let w = cx.w;
+        let mut stumps = std::mem::take(&mut self.stumps);
+        stumps.retain(|&(spot, sapling)| {
+            if (0..3).any(|i| (spot[i] - at[i]).abs() > STUMP_RANGE) {
+                return true;
+            }
+            if !matches!(&*name_at(w, spot), "minecraft:air" | "minecraft:cave_air" | "minecraft:short_grass" | "minecraft:snow")
+                || !plants_on(sapling, &name_at(w, add(spot, [0, -1, 0])))
+            {
+                return false;
+            }
+            if !take_one(m.id, sapling) {
+                return true;
+            }
+            cx.events.push(MobEvent::SetBlockName { mob: Some(m.id), pos: spot, name: sapling, effect: false, flags: 3 });
+            cx.events.push(MobEvent::Sound("block.grass.place", spot.map(|c| f64::from(c) + 0.5), 1.0, 0.8));
+            false
+        });
+        self.stumps = stumps;
+    }
+
     /// The nearest tree: a trunk within `CUT_RANGE` across and from `TRUNK_BELOW` below its eyes to
     /// `TRUNK_ABOVE` above them (a tree on a slope, or one it stands below), crowned with leaves (at
     /// least three beside it, or leaves on top). Its top block, the leaves round it and how tall it is.
@@ -1804,6 +1836,7 @@ impl Goal for CutTree {
             return false;
         }
         self.last_scan = cx.w.game_time;
+        self.plant_stumps(m, cx);
         let Some((top, log, leaves, height)) = self.find(m, cx.w) else {
             say(m.id, 2, "No target");
             return false;
@@ -1897,10 +1930,16 @@ impl Goal for CutTree {
                 // four on a 2×2 trunk's square when she has four, else one on the trunk's spot.
                 if let Some(sapling) = sapling {
                     let spots = replant_spots(self.cut, &self.layer);
-                    let n = if spots.len() == 4 && count_of(m.id, sapling) >= 4 { 4 } else { 1 };
-                    for &spot in spots.iter().take(n) {
-                        if !take_one(m.id, sapling) {
-                            break;
+                    // A big tree's square is four or nothing; any other, one on each spot.
+                    let ready = spots.len() != 4 || count_of(m.id, sapling) >= 4;
+                    for &spot in &spots {
+                        if !ready || !take_one(m.id, sapling) {
+                            // None yet: planted once the leaves have dropped her some.
+                            if self.stumps.len() >= STUMPS {
+                                self.stumps.remove(0);
+                            }
+                            self.stumps.push((spot, sapling));
+                            continue;
                         }
                         cx.events.push(MobEvent::SetBlockName { mob: Some(m.id), pos: spot, name: sapling, effect: false, flags: 3 });
                         cx.events.push(MobEvent::Sound("block.grass.place", spot.map(|c| f64::from(c) + 0.5), 1.0, 0.8));
