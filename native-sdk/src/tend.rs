@@ -877,6 +877,9 @@ impl Mod {
         let Some(e) = host.entity(id) else { return };
         let (Some(at), Some(level)) = (e.position(host), e.level(host)) else { return };
         let dimension = level.dimension_id().to_owned();
+        let ward = host.player(owner).map(|p| p.entity());
+        let hit_by = ward.and_then(|w| host.living(w)).and_then(|w| w.last_attacker(host)).map(|a| a.id());
+        let eye = [at[0], at[1] + 0.8, at[2]];
         let foe = level
             .entities_in(host, at.map(|v| v - FIGHT_SIGHT), at.map(|v| v + FIGHT_SIGHT))
             .unwrap_or_default()
@@ -893,8 +896,14 @@ impl Mod {
                 let p = f.position(host)?;
                 Some((f, (0..3).map(|i| (p[i] - at[i]).powi(2)).sum::<f64>().sqrt(), p))
             })
-            .min_by(|a, b| a.1.total_cmp(&b.1));
-        let Some((foe, distance, there)) = foe else { return };
+            .filter(|(_, _, p)| in_sight(host, level, eye, *p))
+            .map(|(f, far, p)| {
+                let after_ward = hit_by == Some(f.id())
+                    || ward.is_some_and(|w| host.mob(f).and_then(|m| m.target(host)).is_some_and(|t| t.entity().id() == w.id()));
+                (f, far, p, after_ward)
+            })
+            .min_by(|a, b| foe_order((a.3, a.1), (b.3, b.1)));
+        let Some((foe, distance, there, _)) = foe else { return };
         let rise = there[1] - at[1];
         goals::set_tend_foe(id, foe.id());
         let dir = {
@@ -1062,7 +1071,7 @@ impl Mod {
         STATE.lock().ok().map(|mut s| s.phantoms.insert(p.uuid, Phantom { id, dimension: p.dimension.clone(), fighter }));
     }
 
-    fn open_off_back(&self, host: &mut dyn ServerHost, p: &PlayerView, alice: bool) {
+    fn open_off_back(&self, host: &mut dyn ServerHost, p: &PlayerView, what: OffBack) {
         let Some((_, stack, _)) = carried(host, p.uuid).into_iter().find(|(w, ..)| *w == Where::Back) else { return };
         if let Some((id, dimension, _)) = STATE.lock().ok().and_then(|mut s| s.packs.remove(&p.uuid)) {
             self.write_back(host, p.uuid, id);
@@ -1083,17 +1092,70 @@ impl Mod {
         };
         PHANTOM_IDS.lock().ok().map(|mut ids| ids.insert(id, (p.uuid, false)));
         STATE.lock().ok().map(|mut s| s.packs.insert(p.uuid, (id, p.dimension.clone(), 0)));
-        if alice {
-            self.open_alice(host, p.uuid, id);
-        } else {
-            crate::PENDING.lock().ok().map(|mut q| q.push((p.uuid, id)));
+        match what {
+            OffBack::Alice => self.open_alice(host, p.uuid, id),
+            OffBack::Pack => want(p.uuid, Want::Pack(id)),
+            OffBack::Slots => want(p.uuid, Want::Slots(id)),
         }
+    }
+
+    pub(crate) fn open_wanted(&self, host: &mut dyn ServerHost, player: mod_api::PlayerRef) {
+        let uuid = player.uuid();
+        let Some(mut w) = WANTED.lock().ok().and_then(|mut q| q.remove(&uuid)) else { return };
+        let tell = |host: &mut dyn ServerHost, text: &str| host.action_bar(uuid, Text::literal(format!("Alice Doll : {text}")));
+        let id = match w.what {
+            Want::Ender => {
+                self.open_ender(host, uuid, player.entity().id());
+                return;
+            }
+            Want::Pack(id) | Want::Slots(id) => id,
+        };
+        let here = player.level(host).map(|l| l.dimension_id().to_owned());
+        let there = host.entity(id).and_then(|e| e.level(host)).map(|l| l.dimension_id().to_owned());
+        if there.is_none() {
+            if w.until > std::time::Instant::now() {
+                if let Ok(mut q) = WANTED.lock() { q.entry(uuid).or_insert(w); }
+            } else {
+                tell(host, "that doll wouldn't load");
+            }
+            return;
+        }
+        if here != there {
+            tell(host, "that doll is in another dimension: use Bring here first");
+            return;
+        }
+        match w.what {
+            Want::Slots(_) => self.open_tend_slots(host, uuid, id),
+            _ => self.open_inventory(host, uuid, id),
+        }
+        let open = [&crate::OPEN, &crate::BAUBLE_OPEN].iter().any(|o| o.lock().is_ok_and(|o| o.get(&uuid).is_some_and(|(d, _)| *d == id)));
+        if open {
+            return;
+        }
+        w.tries += 1;
+        if w.tries < OPEN_TRIES {
+            if let Ok(mut q) = WANTED.lock() { q.entry(uuid).or_insert(w); }
+        } else {
+            tell(host, "those things wouldn't open: is another doll's screen open?");
+        }
+    }
+
+    fn open_tend_slots(&self, host: &mut dyn ServerHost, player: u128, id: u32) {
+        if crate::BAUBLE_OPEN.lock().is_ok_and(|o| o.contains_key(&player)) && host.menu_contents(player).is_none() {
+            crate::BAUBLE_OPEN.lock().ok().map(|mut o| o.remove(&player));
+        }
+        if !crate::DOLL.has(host, Holder::Entity(id)).unwrap_or(false) {
+            return;
+        }
+        let Some(window) = crate::doll_menu::open_slots(host, player, id, Text::literal("Baubles, then chips")) else { return };
+        crate::BAUBLE_OPEN.lock().ok().map(|mut open| open.insert(player, (id, window)));
     }
 
     fn keep_pack(&self, host: &mut dyn ServerHost, p: &PlayerView) {
         let Some((id, dimension, age)) = STATE.lock().ok().and_then(|s| s.packs.get(&p.uuid).cloned()) else { return };
         let open = crate::OPEN.lock().is_ok_and(|o| o.get(&p.uuid).is_some_and(|(d, _)| *d == id))
-            || crate::ALICE_OPEN.lock().is_ok_and(|a| a.get(&p.uuid).is_some_and(|panel| panel.alice == id));
+            || crate::ALICE_OPEN.lock().is_ok_and(|a| a.get(&p.uuid).is_some_and(|panel| panel.alice == id))
+            || crate::doll_menu::backs(id);
         self.write_back(host, p.uuid, id);
         if (open || age < 2) && p.health > 0.0 && dimension == p.dimension {
             STATE.lock().ok().map(|mut s| s.packs.get_mut(&p.uuid).map(|e| e.2 = age + 1));
@@ -1163,7 +1225,7 @@ impl Mod {
                 return;
             }
         }
-        let needs = !matches!(act.action, Action::Refresh | Action::Backpack | Action::Lance | Action::ToBack | Action::GuignolNear | Action::AliceMenu);
+        let needs = !matches!(act.action, Action::Refresh | Action::Backpack | Action::Ender | Action::Slots | Action::Lance | Action::ToBack | Action::GuignolNear | Action::AliceMenu);
         if needs && ids.is_empty() {
             tell(host, "tick some dolls first");
             send_view(host, player);
@@ -1295,7 +1357,17 @@ impl Mod {
             }
             Action::Open => {
                 away(host);
-                crate::PENDING.lock().ok().map(|mut q| q.push((player, ids[0])));
+                if !crate::known(ids[0]).is_some_and(|k| k.owner == player) {
+                    crate::PENDING.lock().ok().map(|mut q| q.push((player, ids[0])));
+                } else if crate::seen(ids[0]).is_some_and(|s| s.dimension != p.dimension) {
+                    tell(host, "that doll is in another dimension: use Bring here first");
+                } else {
+                    if host.entity(ids[0]).is_none() {
+                        crate::posts::hold_for(host, ids[0]);
+                        tell(host, "fetching that doll's things");
+                    }
+                    want(player, Want::Pack(ids[0]));
+                }
                 return;
             }
             Action::Drive => {
@@ -1351,7 +1423,22 @@ impl Mod {
             }
             Action::Backpack if carried(host, player).iter().any(|(w, ..)| *w == Where::Back) => {
                 away(host);
-                self.open_off_back(host, &p, false);
+                self.open_off_back(host, &p, OffBack::Pack);
+                return;
+            }
+            Action::Ender => {
+                away(host);
+                want(player, Want::Ender);
+                return;
+            }
+            Action::Slots => {
+                away(host);
+                let phantom = STATE.lock().ok().and_then(|s| s.phantoms.get(&player).map(|ph| ph.id));
+                match phantom {
+                    Some(id) => want(player, Want::Slots(id)),
+                    None if carried(host, player).iter().any(|(w, ..)| *w == Where::Back) => self.open_off_back(host, &p, OffBack::Slots),
+                    None => tell(host, "hold me in your hotbar or wear me first"),
+                }
                 return;
             }
             Action::AliceMenu => {
@@ -1359,7 +1446,7 @@ impl Mod {
                 let phantom = STATE.lock().ok().and_then(|s| s.phantoms.get(&player).map(|ph| ph.id));
                 match phantom {
                     Some(id) => self.open_alice(host, player, id),
-                    None => self.open_off_back(host, &p, true),
+                    None => self.open_off_back(host, &p, OffBack::Alice),
                 }
                 return;
             }
@@ -1474,7 +1561,7 @@ impl Mod {
                     return;
                 };
                 away(host);
-                crate::PENDING.lock().ok().map(|mut q| q.push((player, id)));
+                want(player, Want::Pack(id));
                 return;
             }
             Action::Lance => {
@@ -1602,6 +1689,35 @@ fn give_first(host: &mut dyn ServerHost, player: u128, stack: ItemStack) -> Opti
     if done.is_ok() { None } else { host.give_doll_stack(player, stack) }
 }
 
+enum OffBack {
+    Alice,
+    Pack,
+    Slots,
+}
+
+#[derive(Clone, Copy)]
+enum Want {
+    Pack(u32),
+    Slots(u32),
+    Ender,
+}
+
+struct Wanted {
+    what: Want,
+    tries: u8,
+    until: std::time::Instant,
+}
+
+const OPEN_TRIES: u8 = 3;
+const LOAD_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
+static WANTED: LazyLock<Mutex<HashMap<u128, Wanted>>> = LazyLock::new(Default::default);
+
+fn want(player: u128, what: Want) {
+    if let Ok(mut q) = WANTED.lock() {
+        q.insert(player, Wanted { what, tries: 0, until: std::time::Instant::now() + LOAD_WAIT });
+    }
+}
+
 fn drop_phantom(host: &mut dyn ServerHost, id: u32, dimension: &str) {
     PHANTOM_IDS.lock().ok().map(|mut p| p.remove(&id));
     crate::forget(id);
@@ -1672,6 +1788,14 @@ fn fill_heart(owner: u128) {
     }
 }
 
+pub(crate) fn in_sight(host: &dyn mod_api::Host, level: mod_api::LevelRef, eye: [f64; 3], feet: [f64; 3]) -> bool {
+    [0.9, 0.3, 1.6].iter().any(|up| level.line_of_sight(host, eye, [feet[0], feet[1] + up, feet[2]]) == Some(true))
+}
+
+fn foe_order(a: (bool, f64), b: (bool, f64)) -> std::cmp::Ordering {
+    b.0.cmp(&a.0).then(a.1.total_cmp(&b.1))
+}
+
 fn aimed_at(host: &mut dyn ServerHost, p: &PlayerView, eye: [f64; 3], dir: [f64; 3]) -> Option<u32> {
     let me = u32::try_from(p.entity_id).ok()?;
     let level = host.player(p.uuid)?.entity().level(host)?;
@@ -1686,7 +1810,7 @@ fn aimed_at(host: &mut dyn ServerHost, p: &PlayerView, eye: [f64; 3], dir: [f64;
             let to = [at[0] - eye[0], at[1] + 0.9 - eye[1], at[2] - eye[2]];
             let len = (to[0] * to[0] + to[1] * to[1] + to[2] * to[2]).sqrt();
             let facing = (to[0] * dir[0] + to[1] * dir[1] + to[2] * dir[2]) / len.max(1e-6);
-            (len <= 24.0 && facing > 0.97).then_some((e.id(), len))
+            (len <= 24.0 && facing > 0.97 && in_sight(host, level, eye, at)).then_some((e.id(), len))
         })
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .map(|(id, _)| id)
@@ -1721,7 +1845,9 @@ fn fly(host: &mut dyn ServerHost) {
                     let d = [aim[0] - b.at[0], aim[1] - b.at[1], aim[2] - b.at[2]];
                     let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
                     if len <= SHOT_SPEED + 0.5 {
-                        strike(host, &b, e);
+                        if host.level(&b.dimension).is_some_and(|l| in_sight(host, l, b.at, at)) {
+                            strike(host, &b, e);
+                        }
                         continue;
                     }
                     b.dir = [d[0] / len, d[1] / len, d[2] / len];
@@ -1732,6 +1858,9 @@ fn fly(host: &mut dyn ServerHost) {
         let was = b.at;
         for i in 0..3 {
             b.at[i] += b.dir[i] * SHOT_SPEED;
+        }
+        if host.level(&b.dimension).and_then(|l| l.line_of_sight(host, was, b.at)) == Some(false) {
+            continue;
         }
         if b.target.is_none()
             && let Some(e) = met(host, &b)
@@ -2720,6 +2849,13 @@ mod tests {
         assert!(fifty > 0.0 && fifty < 50.0);
         assert_eq!(phantom_harm(900_002, 10.0), Some(0.0));
         assert_eq!(phantom_harm(900_003, 10.0), None);
+    }
+
+    #[test]
+    fn those_after_the_player_come_first_then_the_nearest() {
+        let mut foes = vec![(false, 2.0), (true, 20.0), (false, 9.0), (true, 5.0)];
+        foes.sort_by(|a, b| foe_order(*a, *b));
+        assert_eq!(foes, vec![(true, 5.0), (true, 20.0), (false, 2.0), (false, 9.0)]);
     }
 
     #[test]

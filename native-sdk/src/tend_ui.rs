@@ -65,9 +65,11 @@ pub(crate) enum Action {
     AliceMenu,
     ClearPhantoms,
     Secret,
+    Ender,
+    Slots,
 }
 
-const ACTIONS: [Action; 29] = [
+const ACTIONS: [Action; 31] = [
     Action::Close,
     Action::Refresh,
     Action::Standby,
@@ -97,6 +99,8 @@ const ACTIONS: [Action; 29] = [
     Action::AliceMenu,
     Action::ClearPhantoms,
     Action::Secret,
+    Action::Ender,
+    Action::Slots,
 ];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -524,7 +528,11 @@ pub(crate) fn pressed(window: Rect, mouse: [f32; 2], button: i32) {
                 let on_slot = (0..9).any(|i| inside(at(o, 12.0 + (i % 3) as f32 * 22.0, 24.0 + (i / 3) as f32 * 22.0, 20.0, 20.0), mouse))
                     || (0..9).any(|i| inside(at(o, 12.0 + i as f32 * 22.0, 108.0, 20.0, 20.0), mouse));
                 if on_slot || inside(slots_button(o), mouse) {
+                    push(ui, Action::Slots);
+                } else if inside(pack_button(o), mouse) {
                     push(ui, Action::Backpack);
+                } else if inside(ender_button(o), mouse) {
+                    push(ui, Action::Ender);
                 }
             }
         }
@@ -533,6 +541,35 @@ pub(crate) fn pressed(window: Rect, mouse: [f32; 2], button: i32) {
 
 fn slots_button(o: [f32; 2]) -> Rect {
     at(o, 12.0, 146.0, 150.0, 18.0)
+}
+
+fn pack_button(o: [f32; 2]) -> Rect {
+    at(o, 12.0, 168.0, 73.0, 18.0)
+}
+
+fn ender_button(o: [f32; 2]) -> Rect {
+    at(o, 89.0, 168.0, 73.0, 18.0)
+}
+
+pub(crate) const PACK_TITLE: &str = "Alice Doll's backpack";
+
+fn pack_ender_rect(rect: Rect) -> Rect {
+    [rect[0] + rect[2] - 68.0, rect[1] + 4.0, 60.0, 12.0]
+}
+
+pub(crate) fn draw_pack_button(d: &mut dyn DrawContext, title: &str, rect: Rect, mouse: [f32; 2]) {
+    if title.starts_with(PACK_TITLE) {
+        let r = pack_ender_rect(rect);
+        button(d, r, "Ender chest", inside(r, mouse));
+    }
+}
+
+pub(crate) fn pack_pressed(title: &str, rect: Rect, mouse: [f32; 2]) -> bool {
+    if !title.starts_with(PACK_TITLE) || !inside(pack_ender_rect(rect), mouse) {
+        return false;
+    }
+    with(|ui| ui.outbox.push(act(Action::Ender)));
+    true
 }
 
 pub(crate) fn scrolled(window: Rect, mouse: [f32; 2], by: f64) {
@@ -791,7 +828,10 @@ pub(crate) fn draw(host: &dyn ClientHost, d: &mut dyn DrawContext, window: Rect,
         let note = if chips == 0 { "No chips in".to_owned() } else { format!("{chips} chips in") };
         d.text(&note, [o[0] + 12.0, o[1] + 134.0], if chips == 0 { RED } else { DIM }, false);
         let br = slots_button(o);
-        button(d, br, "Put things on her", inside(br, mouse));
+        button(d, br, "Change them from your hotbar", inside(br, mouse));
+        for (r, label) in [(pack_button(o), "Backpack"), (ender_button(o), "Ender chest")] {
+            button(d, r, label, inside(r, mouse));
+        }
     }
     let bars = [
         (204.0, if v.pe_max > 0 { f32::from(v.pe) / f32::from(v.pe_max) } else { 0.0 }, 0xFF40_70E0, format!("Heart {} / {} PE", v.pe, v.pe_max)),

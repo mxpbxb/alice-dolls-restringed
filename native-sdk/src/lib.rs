@@ -4764,6 +4764,7 @@ impl Mod {
         } else {
             name.to_owned()
         };
+        let title = if data.phantom { title.replacen(name, tend_ui::PACK_TITLE, 1) } else { title };
         data.items = items;
         let layout = goals::MenuLayout { slots: view, offset, total: size };
         if DOLL.set(host, holder, data.clone()).is_err() { return; }
@@ -5989,6 +5990,7 @@ impl Hooks for Mod {
             return;
         }
         let [x, y, _, _] = event.screen.rect;
+        tend_ui::draw_pack_button(event.draw, &name, event.screen.rect, event.screen.mouse);
         // Moscow's slots past an item's stack: the item drawn again over a blank slot, with her count.
         for (i, item, count) in big.iter().filter(|b| usize::from(b.0) < view) {
             let i = usize::from(*i);
@@ -6134,6 +6136,12 @@ impl Hooks for Mod {
             return Flow::Cancel;
         }
         if on_doll_screen(host, event.screen) {
+            if event.button == 0
+                && let Some(view) = CLIENT_MENU.lock().ok().and_then(|v| v.clone())
+                && tend_ui::pack_pressed(&view.title, event.screen.rect, event.screen.mouse)
+            {
+                return Flow::Cancel;
+            }
             let now = Instant::now();
             let last = LAST_PRESS.lock().ok().and_then(|mut l| l.replace(now));
             // A second press this soon is a double-click: it gathers matching stacks.
@@ -6903,6 +6911,7 @@ impl Hooks for Mod {
         if let Some(id) = worn::player_tick(host, event.player) {
             self.open_inventory(host, event.player.uuid(), id);
         }
+        self.open_wanted(host, event.player);
     }
 
     /// A menu's stand that a crash left behind goes as it loads.

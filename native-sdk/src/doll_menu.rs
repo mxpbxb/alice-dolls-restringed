@@ -62,6 +62,39 @@ pub(crate) fn open_panel(host: &mut dyn ServerHost, uuid: u128, id: u32, title: 
     Some(window)
 }
 
+/// A doll's bauble grid with its row of chips under it, over the player's inventory and hotbar.
+pub(crate) fn open_slots(host: &mut dyn ServerHost, uuid: u128, id: u32, title: Text) -> Option<i32> {
+    let player = host.player(uuid)?;
+    let doll = host.entity(id)?;
+    let name = format!("alice_dolls_native:inventory_{}", (goals::BAUBLE_CELLS + remote::SLOTS).div_ceil(9));
+    let kind = host.menu_keys().into_iter().find(|kind| kind.id(host) == name)?;
+    let window = player.open_mod_menu(host, kind, title, Vec::new(), None, MenuReplace::CloseFirst).ok()??;
+    let bound = stand_in(host, uuid, doll, window).is_some_and(|entity| {
+        let baubles = (0..goals::BAUBLE_CELLS).map(|cell| goals::bauble_cell(cell, 0).flatten().map_or(FILLER, |slot| BAUBLES + slot));
+        let parts = (0..remote::SLOTS).map(|column| EXTENSIONS + column);
+        let places = baubles.chain(parts).map(|slot| MenuSlotPlace::EntityItems { entity, slot }).collect();
+        back(host, uuid, window, places)
+    });
+    if !bound {
+        host.close_menu(uuid);
+        release(host, uuid, None);
+        return None;
+    }
+    Some(window)
+}
+
+/// The menu's slots backed; why not, when the game refuses, goes in the log.
+fn back(host: &mut dyn ServerHost, uuid: u128, window: i32, places: Vec<MenuSlotPlace>) -> bool {
+    let Some(player) = host.player(uuid) else { return false };
+    match player.back_mod_menu_slots(host, window, places) {
+        Ok(()) => true,
+        Err(why) => {
+            crate::debug(host, &format!("menu {window}: its slots were refused: {why:?}"));
+            false
+        }
+    }
+}
+
 /// A doll's void filter screen: its 27 cells all buttons, shown and never taken.
 pub(crate) fn open_filter(host: &mut dyn ServerHost, uuid: u128, id: u32, title: Text) -> Option<i32> {
     let player = host.player(uuid)?;
@@ -159,11 +192,11 @@ pub(crate) fn register(registrar: &mut dyn Registrar) {
     // the game's.
     registrar.entity_capability_before_game(&mod_api::ENTITY_ITEMS, "minecraft:armor_stand", |host, stand, ()| {
         let doll = STAND_FOR.lock().ok()?.get(&stand.id()).copied()?;
-        DOLL.has(host, Holder::Entity(doll)).ok().filter(|exists| *exists)?;
         if STAND_ENDER.lock().ok()?.contains_key(&stand.id()) {
             DOLL.has(host, Holder::Entity(stand.id())).ok().filter(|exists| *exists)?;
             return Some(Box::new(DollInventory(stand, true)));
         }
+        DOLL.has(host, Holder::Entity(doll)).ok().filter(|exists| *exists)?;
         Some(Box::new(DollInventory(host.entity(doll)?, false)))
     });
 }
@@ -318,7 +351,6 @@ fn bind(
     ender_tab: bool,
     with_baubles: bool,
 ) -> bool {
-    let Some(player) = host.player(uuid) else { return false };
     let slots = (0..layout.slots).map(|slot| {
         let slot = layout.offset + slot;
         if slot < layout.total { slot } else { FILLER + 1 }
@@ -335,7 +367,7 @@ fn bind(
     let places = slots.chain(baubles).chain(switch).chain(parts)
         .map(|slot| MenuSlotPlace::EntityItems { entity, slot })
         .collect();
-    player.back_mod_menu_slots(host, window, places).is_ok()
+    back(host, uuid, window, places)
 }
 
 /// The class a doll part or bauble is of: two of a class never go on one doll. Each is its own

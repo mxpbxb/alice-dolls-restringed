@@ -392,6 +392,9 @@ fn strike(host: &mut dyn ServerHost, player: u128, paired: bool, single: bool) {
         if facing < if paired { THRUST_ARC } else { SWEEP_ARC } {
             continue;
         }
+        if !crate::tend::in_sight(host, level, eye, at) {
+            continue;
+        }
         targets.push((e, facing, len));
     }
     if paired {
