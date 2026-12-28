@@ -453,7 +453,7 @@ struct Carried {
 /// The carriers, by entity id; and those done with, to be removed when their level is in place.
 static CARRIED: LazyLock<Mutex<HashMap<u32, Carried>>> = LazyLock::new(Default::default);
 static DONE: LazyLock<Mutex<HashSet<u32>>> = LazyLock::new(Default::default);
-/// Players who pressed the key, for their own next tick, when their level is in place.
+/// Players who pressed the key, for the end of their level's tick.
 static ASKED: Mutex<Vec<u128>> = Mutex::new(Vec::new());
 
 /// Whose worn doll carrier `id` is, if it is one.
@@ -528,7 +528,19 @@ pub(crate) fn londons_to_shanghais(host: &mut dyn ServerHost, player: u128) {
     }
 }
 
-pub(crate) fn player_tick(host: &mut dyn ServerHost, player: PlayerRef) -> Option<u32> {
+pub(crate) fn waiting() -> Vec<u128> {
+    [&ASKED, &PACK_ASKED].iter().filter_map(|q| q.lock().ok().map(|q| q.clone())).flatten().collect()
+}
+
+pub(crate) fn forget(player: u128) {
+    for q in [&ASKED, &PACK_ASKED] {
+        if let Ok(mut q) = q.lock() {
+            q.retain(|p| *p != player);
+        }
+    }
+}
+
+pub(crate) fn open_asked(host: &mut dyn ServerHost, player: PlayerRef) -> Option<u32> {
     let uuid = player.uuid();
     let pack = PACK_ASKED.lock().ok().and_then(|mut a| a.iter().position(|p| *p == uuid).map(|at| a.remove(at)));
     if pack.is_some() {

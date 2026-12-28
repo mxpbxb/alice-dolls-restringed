@@ -1712,6 +1712,14 @@ const OPEN_TRIES: u8 = 3;
 const LOAD_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 static WANTED: LazyLock<Mutex<HashMap<u128, Wanted>>> = LazyLock::new(Default::default);
 
+pub(crate) fn waiting() -> Vec<u128> {
+    WANTED.lock().map(|q| q.keys().copied().collect()).unwrap_or_default()
+}
+
+pub(crate) fn forget(player: u128) {
+    WANTED.lock().ok().map(|mut q| q.remove(&player));
+}
+
 fn want(player: u128, what: Want) {
     if let Ok(mut q) = WANTED.lock() {
         q.insert(player, Wanted { what, tries: 0, until: std::time::Instant::now() + LOAD_WAIT });

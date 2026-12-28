@@ -6898,20 +6898,40 @@ impl Hooks for Mod {
         event.listened = true;
     }
 
-    /// The storage doll on a player's back, opened in their own tick, when their level is in place.
+    /// Londons carried or worn become Shanghais.
     fn player_tick_post(&self, host: HostSide<'_>, event: &mut mod_api::PlayerTickPostEvent) {
         let HostSide::Server(host) = host else { return };
-        // Londons carried or worn become Shanghais, once a second.
+        // Once a second.
         if worn::TICKS.load(std::sync::atomic::Ordering::Relaxed) % 20 == 0 {
             let uuid = event.player.uuid();
             let menu = event.player.container_menu(host);
             londons_to_shanghais(host, uuid, menu);
             worn::londons_to_shanghais(host, uuid);
         }
-        if let Some(id) = worn::player_tick(host, event.player) {
-            self.open_inventory(host, event.player.uuid(), id);
+    }
+
+    /// The screens players asked for (the storage doll on a back, and the like), opened after their
+    /// level's tick. Not in the click or the player's own tick: the player's state is in place of
+    /// the game's then, and the game backs no menu's slots.
+    fn level_tick_post(&self, host: HostSide<'_>, _: &mut mod_api::LevelTickPostEvent) {
+        let HostSide::Server(host) = host else { return };
+        for uuid in worn::waiting().into_iter().chain(tend::waiting()) {
+            let Some(player) = host.player(uuid) else {
+                worn::forget(uuid);
+                tend::forget(uuid);
+                continue;
+            };
+            if player.level(host).is_none_or(|level| level.dimension_id() != host.dimension()) {
+                continue;
+            }
+            if let Some(id) = worn::open_asked(host, player) {
+                self.open_inventory(host, uuid, id);
+                if !OPEN.lock().is_ok_and(|o| o.get(&uuid).is_some_and(|(d, _)| *d == id)) {
+                    host.action_bar(uuid, Text::literal("Your doll's storage wouldn't open"));
+                }
+            }
+            self.open_wanted(host, player);
         }
-        self.open_wanted(host, event.player);
     }
 
     /// A menu's stand that a crash left behind goes as it loads.

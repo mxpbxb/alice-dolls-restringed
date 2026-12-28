@@ -185,3 +185,5 @@ Touhou Project is by ZUN; this is a non-commercial fan work. No Minecraft code o
 Nitori reads placements with the schematic loading and placement code of keksi2k's Horizonmatica 0.4.0 (MIT), copied into `native-sdk/src/horizonmatica` with its licence.
 
 The extension slots' chip outline is drawn from Vault Hunters' acceleration chip, with Iskall85's permission.
+
+The Storage Chip's icon is Mekanism's filter upgrade (MIT) and the Fire Chip's is LaserIO's logic chip (MIT).
