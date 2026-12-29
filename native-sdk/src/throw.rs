@@ -82,11 +82,26 @@ fn throw(host: &mut dyn ServerHost, player: PlayerRef, menu: MenuRef, from: From
         return false;
     }
     stack.set_count(count);
-    // Thrown, unless something stops it: then it goes back where it was.
-    if !matches!(player.drop_stack(host, stack, true), Ok(None)) {
+    // Thrown, unless something stops it: then it goes back where it was. A mod that stops a throw
+    // may hand the item back itself, and it must not come back twice.
+    let item = stack.item().id(host);
+    let before = carried(host, player, &item);
+    if !matches!(player.drop_stack(host, stack, true), Ok(None)) && carried(host, player, &item) <= before {
         let _ = host.transaction(|host, tx| if place.insert(host, tx, &resource, count) == count { Ok(()) } else { Err(()) });
     }
     true
+}
+
+/// How many of `item` the player's own slots hold.
+fn carried(host: &mut dyn ServerHost, player: PlayerRef, item: &str) -> u32 {
+    let mut n = 0;
+    for slot in 0..36 {
+        let place = ItemPlace::PlayerSlot { player: player.uuid(), slot };
+        if place.stack(host).is_some_and(|s| s.item().id(host) == item) {
+            n += place.amount(host);
+        }
+    }
+    n
 }
 
 /// The whole menu and the held stack sent again. The game sends them when a menu's backing gets
