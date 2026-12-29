@@ -55,6 +55,11 @@ pub(crate) fn take_pending() -> Vec<(u128, u32)> {
     PENDING.lock().map(|mut p| std::mem::take(&mut *p)).unwrap_or_default()
 }
 
+/// Players with clicks waiting for their level's tick.
+pub(crate) fn clickers() -> Vec<u128> {
+    CLICKS.lock().map(|c| c.iter().map(|(p, ..)| *p).collect()).unwrap_or_default()
+}
+
 pub(crate) fn clicked(player: u128, slot: usize, shift: bool, right: bool) {
     if let Ok(mut c) = CLICKS.lock()
         && c.len() < 64
@@ -64,8 +69,41 @@ pub(crate) fn clicked(player: u128, slot: usize, shift: bool, right: bool) {
     }
 }
 
-pub(crate) fn take_clicks() -> Vec<(u128, usize, bool, bool)> {
-    CLICKS.lock().map(|mut c| std::mem::take(&mut *c)).unwrap_or_default()
+pub(crate) fn take_clicks(player: u128) -> Vec<(u128, usize, bool, bool)> {
+    let Ok(mut c) = CLICKS.lock() else { return Vec::new() };
+    let (theirs, rest) = std::mem::take(&mut *c).into_iter().partition(|(p, ..)| *p == player);
+    *c = rest;
+    theirs
+}
+
+/// The menu of a doll still an item: which button puts her down in which mode.
+const PUT_DOWN: [(usize, u8); 4] = [(0, goals::PATROL), (1, goals::FOLLOW), (3, goals::RIDE), (4, goals::STANDBY)];
+
+/// The mode button `slot` puts doll item `name` down in, if it is one of those.
+fn put_down_mode(name: &str, slot: usize) -> Option<u8> {
+    if crate::follow_only(name) {
+        return (slot == MODE).then_some(goals::FOLLOW);
+    }
+    let mode = PUT_DOWN.iter().find(|(s, _)| *s == slot)?.1;
+    (mode != goals::RIDE || !crate::is_goliath(name)).then_some(mode)
+}
+
+/// The buttons of a doll still an item: those for one out in the world gone, and in their place
+/// the modes she can be put down in.
+fn item_buttons(name: &str, mut row: Vec<Option<ItemStack>>) -> Vec<Option<ItemStack>> {
+    let pane = || named("minecraft:gray_stained_glass_pane", " ");
+    for slot in [MODE, ANCHOR, WORK, XP, PICK_UP, DEPOSIT, VOID, FOLLOW, COLLECT, FORM] {
+        row[slot] = pane();
+    }
+    if name == goals::ALICE {
+        row[OWN] = pane();
+    }
+    for slot in 0..MENU_BUTTONS {
+        if let Some(mode) = put_down_mode(name, slot) {
+            row[slot] = named(mode_icon(mode), &format!("{}: puts her down in front of you", crate::mode_name(mode)));
+        }
+    }
+    row
 }
 
 /// The menu `player` has open: its window and doll.
@@ -219,6 +257,9 @@ fn buttons(host: &dyn ServerHost, id: u32, data: &DollData) -> Vec<Option<ItemSt
         let kind = if data.whitelist { "whitelist" } else { "blacklist" };
         row[FILTER] = named("minecraft:cauldron", &format!("Void filter: {set} items, {kind} (click to open)"));
     }
+    if crate::worn::carried(id).is_some() {
+        return item_buttons(name, row);
+    }
     row
 }
 
@@ -230,7 +271,7 @@ impl Mod {
     pub(crate) fn open_panel(&self, host: &mut dyn ServerHost, player: u128, id: u32) {
         let holder = Holder::Entity(id);
         let Ok(data) = DOLL.get(host, holder) else { return };
-        if data.owner != player {
+        if !crate::may_open(player, &data) {
             return;
         }
         let name = crate::doll_of(host, id).map_or("Doll", |d| d.name);
@@ -255,18 +296,39 @@ impl Mod {
             return;
         }
         let mut data = DOLL.get(host, holder).unwrap_or_default();
-        if data.owner != player {
+        if !crate::may_open(player, &data) {
             return;
         }
         let Some(p) = view(host, player) else { return };
         let name = crate::doll_of(host, id).map_or("Doll", |d| d.name);
+        // A doll still an item: a mode puts her down, and what needs her out in the world waits.
+        let item = crate::worn::carried(id).is_some();
+        if item {
+            if let Some(mode) = put_down_mode(name, slot) {
+                close(host);
+                crate::put_down(player, id, crate::PutDown::Mode(mode));
+                return;
+            }
+            let gone = [MODE, ANCHOR, WORK, XP, PICK_UP, DEPOSIT, VOID, FOLLOW, COLLECT, FORM];
+            if gone.contains(&slot) || (slot == OWN && name == goals::ALICE) {
+                return;
+            }
+            if slot == OWN && [goals::YUKARI, goals::SATORI].contains(&name) && !crate::tend::worn_by(player) {
+                host.action_bar(player, Text::literal(format!("{name} : a Shulk Chip doesn't open that: put me down, or on your back")));
+                return;
+            }
+        }
+        if data.owner != player && [PICK_UP, FOLLOW].contains(&slot) {
+            host.action_bar(player, Text::literal(format!("{name} : only my owner can do that")));
+            return;
+        }
         match slot {
             MODE if !crate::follow_only(name) => {
                 data.mode = crate::next_mode_of(goals::acts_as(id).unwrap_or(name), data.mode);
                 if data.mode == goals::PATROL
                     && let Some((dim, at)) = where_is(host, id)
                 {
-                    data.anchor = crate::nearest_anchor(&dim, player, at);
+                    data.anchor = crate::nearest_anchor(&dim, data.owner, at);
                     if data.anchor.is_some() {
                         crate::say(host, id, &data, 2, "Anchored");
                     }
@@ -274,7 +336,7 @@ impl Mod {
                 crate::say(host, id, &data, 1, crate::mode_name(data.mode));
                 crate::click(host, id);
             }
-            ANCHOR => match where_is(host, id).and_then(|(dim, at)| crate::nearest_anchor(&dim, player, at)) {
+            ANCHOR => match where_is(host, id).and_then(|(dim, at)| crate::nearest_anchor(&dim, data.owner, at)) {
                 Some(at) => {
                     data.anchor = Some(at);
                     crate::say(host, id, &data, 1, &format!("Anchored at {}", place(at)));
@@ -284,6 +346,10 @@ impl Mod {
             },
             INVENTORY => {
                 close(host);
+                if item {
+                    crate::worn::ask_stock(player, id);
+                    return;
+                }
                 crate::PENDING.lock().ok().map(|mut q| q.push((player, id)));
                 return;
             }
@@ -323,6 +389,10 @@ impl Mod {
             }
             OWN if name == goals::JOON => {
                 close(host);
+                if item {
+                    self.open_joon(host, player, id, crate::joon_play::View::Edit);
+                    return;
+                }
                 crate::joon_play::PENDING_JOON.lock().ok().map(|mut q| q.push((player, id, crate::joon_play::View::Edit)));
                 return;
             }

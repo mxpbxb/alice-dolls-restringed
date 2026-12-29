@@ -157,8 +157,14 @@ it pins; the launcher builds it (`native-build`). `native/` is the old `.hnmod` 
 
 ## Extension parts
 
+A **Shulk Chip** goes in any doll. With one in, right-click her item in a slot of any open screen (your
+inventory, a chest, your ender chest) and her menu opens without putting her down: her storage, baubles, chips
+and void filter, and Joon's trades. The mode buttons there put her down in front of you in that mode, and
+sending Joon to someone puts her down, sends her off, and has her follow you once her visit is over.
+Yukari's gaps and Satori's search still need her out, or on your back. The chip has no recipe yet.
+
 The last row of a doll's menu is nine chip slots for extension parts. For now they
-are Nitori's, from Kappa Tech (0.12.0 or later): a **Remote Receiver**, so her owner can drive her with a
+are mostly Nitori's, from Kappa Tech (0.12.0 or later): a **Remote Receiver**, so her owner can drive her with a
 Remote Controller, and a **Camera Extension**, so they see through her eyes (the camera key turns it to
 from behind her). Driving her is playing her as a second player who only builds, within 64 blocks of her
 owner: your movement keys walk her, sprint (or a double tap forward) runs, sneak crouches, and jump jumps. Holding

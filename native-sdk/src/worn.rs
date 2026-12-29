@@ -477,9 +477,26 @@ fn patience(doll: &Doll) -> u32 {
     if doll.name == goals::YUKARI { 1200 } else { 20 }
 }
 
+/// Where a carrier's doll item is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Spot {
+    /// A Back slot.
+    Worn(usize),
+    /// A slot of the player's inventory, by its own numbers (40 the off hand).
+    Own(u32),
+    /// A slot of their ender chest.
+    Ender(u32),
+    /// A slot of a block's inventory.
+    Block { dimension: String, pos: [i32; 3], slot: usize },
+}
+
 struct Carried {
     player: u128,
-    slot: usize,
+    spot: Spot,
+    /// What the item in an inventory slot may be: as last written, as it was before that (a write
+    /// may be undone with the move it was part of), and as it was last tick. Anything else there is
+    /// not hers any more, and nothing is written.
+    held: Vec<DollStack>,
     doll: &'static Doll,
     /// Ticks it has had no screen.
     idle: u32,
@@ -533,7 +550,7 @@ fn tend_pack(host: &mut dyn ServerHost, player: PlayerRef) -> Option<u32> {
     let mut nbt = doll_menu::stand_nbt();
     nbt.insert("CustomName".into(), Tag::String(doll.name.into()));
     let id = host.summon(&dimension, "minecraft:armor_stand", at, nbt)?;
-    CARRIED.lock().ok()?.insert(id, Carried { player: uuid, slot, doll, idle: 0 });
+    CARRIED.lock().ok()?.insert(id, Carried { player: uuid, spot: Spot::Worn(slot), held: Vec::new(), doll, idle: 0 });
     if !save(host, Holder::Entity(id), data) {
         discard(host, id);
         return None;
@@ -573,6 +590,7 @@ pub(crate) fn waiting() -> Vec<u128> {
     let mut all = PACK_ASKED.lock().map(|q| q.clone()).unwrap_or_default();
     all.extend(ASKED.lock().iter().flat_map(|q| q.iter().map(|(p, _)| *p)));
     all.extend(STOCK_ASKED.lock().iter().flat_map(|q| q.iter().map(|(p, _)| *p)));
+    all.extend(ITEM_ASKED.lock().iter().flat_map(|q| q.iter().map(|(p, _)| *p)));
     all
 }
 
@@ -580,12 +598,176 @@ pub(crate) fn forget(player: u128) {
     PACK_ASKED.lock().ok().map(|mut q| q.retain(|p| *p != player));
     ASKED.lock().ok().map(|mut q| q.retain(|(p, _)| *p != player));
     STOCK_ASKED.lock().ok().map(|mut q| q.retain(|(p, _)| *p != player));
+    ITEM_ASKED.lock().ok().map(|mut q| q.retain(|(p, _)| *p != player));
+}
+
+/// Doll items right-clicked in a slot of a player's open screen: who, and the menu's slot.
+static ITEM_ASKED: Mutex<Vec<(u128, usize)>> = Mutex::new(Vec::new());
+
+pub(crate) fn ask_item(player: u128, slot: usize) {
+    if let Ok(mut q) = ITEM_ASKED.lock()
+        && q.len() < 64
+        && q.iter().all(|(p, _)| *p != player)
+    {
+        q.push((player, slot));
+    }
+}
+
+/// What [`open_asked`] answers for a doll item whose menu is to open.
+pub(crate) const MENU: &str = "menu";
+/// How far from a chest its doll's menu stays open.
+const BLOCK_REACH: f64 = 8.0;
+
+/// Whether `stack`, a doll item, has a Shulk Chip in.
+pub(crate) fn has_shulk_chip(stack: &DollStack) -> bool {
+    crate::doll_for_item(&stack.item).is_some() && crate::extensions_in(stack).iter().flatten().any(|s| s.item == crate::SHULK_CHIP)
+}
+
+fn spot_place(host: &dyn ServerHost, player: u128, spot: &Spot) -> Option<mod_api::ItemPlace> {
+    Some(match spot {
+        Spot::Own(40) => mod_api::ItemPlace::PlayerSlot { player, slot: -106 },
+        Spot::Own(slot) => mod_api::ItemPlace::PlayerSlot { player, slot: i32::try_from(*slot).ok()? },
+        Spot::Block { dimension, pos, slot } => {
+            mod_api::ItemPlace::BlockEntity { level: host.level(dimension)?, pos: *pos, side: None, slot: *slot }
+        }
+        Spot::Worn(_) | Spot::Ender(_) => return None,
+    })
+}
+
+/// The one item at `spot` now.
+fn at_spot(host: &mut dyn ServerHost, player: u128, spot: &Spot) -> Option<DollStack> {
+    let stack = match spot {
+        Spot::Worn(slot) => return worn_stack(host, player, *slot),
+        Spot::Ender(slot) => host.player(player)?.ender_chest(host)?.into_iter().find(|(i, _)| i == slot)?.1,
+        _ => spot_place(host, player, spot)?.stack(host)?,
+    };
+    DollStack::from_game(host, &stack).filter(|s| s.count == 1)
+}
+
+/// `new` in place of `was` at `spot` (None: nothing), or no change at all.
+fn swap_spot(host: &mut dyn ServerHost, player: u128, spot: &Spot, was: &DollStack, new: Option<&DollStack>) -> Option<()> {
+    use mod_api::HostTransaction;
+    let new = match new {
+        Some(n) => Some(n.to_game(host)?),
+        None => None,
+    };
+    if let Spot::Ender(slot) = spot {
+        return host.player(player)?.set_ender_chest_slot(host, *slot, new).ok();
+    }
+    if let Spot::Worn(slot) = spot {
+        let holder = Holder::Player(player);
+        let mut items = ACCESSORIES.get_existing(host, holder).ok()??;
+        let place = items.get_mut(*slot)?;
+        match new {
+            Some(n) => place.as_mut()?.0 = ItemResource::of(&n),
+            None => *place = None,
+        }
+        return ACCESSORIES.set(host, holder, items).ok();
+    }
+    let place = spot_place(host, player, spot)?;
+    let old = ItemResource::of(&was.to_game(host)?);
+    host.transaction(|host, tx| {
+        if place.extract(host, tx, &old, 1) != 1 {
+            return Err(());
+        }
+        match &new {
+            Some(n) if place.insert(host, tx, &ItemResource::of(n), 1) != 1 => Err(()),
+            _ => Ok(()),
+        }
+    })
+    .ok()
+}
+
+/// Whether carrier `id`'s item is still where it was, as she left it. True for one that is no
+/// carrier.
+pub(crate) fn in_place(host: &mut dyn ServerHost, id: u32) -> bool {
+    let Some((player, spot, held, doll)) =
+        CARRIED.lock().ok().and_then(|c| c.get(&id).map(|c| (c.player, c.spot.clone(), c.held.clone(), c.doll)))
+    else {
+        return true;
+    };
+    match spot {
+        Spot::Worn(slot) => on_back(host, player).iter().any(|(s, item)| *s == slot && item == doll.item),
+        _ => at_spot(host, player, &spot).is_some_and(|now| held.contains(&now)),
+    }
+}
+
+/// Whether `stack` is the very item carrier `id` stands for: she can't go in herself.
+pub(crate) fn is_herself(id: u32, stack: &DollStack) -> bool {
+    CARRIED.lock().is_ok_and(|c| {
+        c.get(&id).is_some_and(|c| {
+            c.held.iter().any(|h| {
+                h.item == stack.item && (h.extra == stack.extra || crate::tag_in(h).is_some_and(|t| crate::tag_in(stack) == Some(t)))
+            })
+        })
+    })
+}
+
+/// The doll item `player` right-clicked in their open screen, its carrier: hers to open with a
+/// Shulk Chip in, and any doll's for one who [`crate::tend::worn_by`] answers for.
+fn open_item(host: &mut dyn ServerHost, player: PlayerRef, index: usize) -> Option<u32> {
+    use mod_api::MenuSlotBacking as Backing;
+    let uuid = player.uuid();
+    let menu = player.container_menu(host)?;
+    let stack = DollStack::from_game(host, &menu.slot(host, index)??)?;
+    let doll = crate::doll_for_item(&stack.item)?;
+    if crate::tend::is_hers(&stack) || !(has_shulk_chip(&stack) || crate::tend::worn_by(uuid)) {
+        return None;
+    }
+    let spot = match menu.slot_backing(host, index)? {
+        Backing::Player(slot) if slot < 36 || slot == 40 => Spot::Own(slot as u32),
+        Backing::Ender(slot) => Spot::Ender(slot as u32),
+        Backing::BlockEntity { level, pos, slot } => Spot::Block { dimension: level.dimension_id().to_owned(), pos, slot },
+        _ => {
+            host.action_bar(uuid, mod_api::Text::literal(format!("{} : take me out of there first", doll.name)));
+            return None;
+        }
+    };
+    let now = at_spot(host, uuid, &spot).filter(|s| s.item == stack.item)?;
+    let data = data_in(doll, uuid, &now);
+    let old: Vec<u32> = CARRIED.lock().ok()?.iter().filter(|(_, c)| c.player == uuid).map(|(id, _)| *id).collect();
+    for id in old {
+        discard(host, id);
+    }
+    let dimension = player.level(host)?.dimension_id().to_owned();
+    let at = player.entity().position(host)?;
+    let mut nbt = doll_menu::stand_nbt();
+    nbt.insert("CustomName".into(), Tag::String(doll.name.into()));
+    let id = host.summon(&dimension, "minecraft:armor_stand", at, nbt)?;
+    CARRIED.lock().ok()?.insert(id, Carried { player: uuid, spot, held: vec![now], doll, idle: 0 });
+    if !save(host, Holder::Entity(id), data) {
+        discard(host, id);
+        return None;
+    }
+    if doll.name == goals::YUKARI
+        && let Some(entity) = host.entity(id)
+    {
+        entity.add_tag(host, &crate::owner_tag(uuid));
+    }
+    Some(id)
+}
+
+/// Carrier `id`'s item, taken from where it is to be put down: with all her menu changed in it.
+/// The carrier is gone then. None, and nothing changed, when the item is no longer there.
+pub(crate) fn take_out(host: &mut dyn ServerHost, id: u32) -> Option<DollStack> {
+    if !in_place(host, id) {
+        return None;
+    }
+    let (player, spot) = CARRIED.lock().ok()?.get(&id).map(|c| (c.player, c.spot.clone()))?;
+    let stack = at_spot(host, player, &spot)?;
+    swap_spot(host, player, &spot, &stack, None)?;
+    discard(host, id);
+    Some(stack)
 }
 
 /// What `player` asked to open off their back: its carrier, and whose menu it is (her storage for a
 /// name with no screen of her own).
 pub(crate) fn open_asked(host: &mut dyn ServerHost, player: PlayerRef) -> Option<(u32, &'static str)> {
     let uuid = player.uuid();
+    let item = ITEM_ASKED.lock().ok().and_then(|mut a| a.iter().position(|(p, _)| *p == uuid).map(|at| a.remove(at)));
+    if let Some((_, slot)) = item {
+        return open_item(host, player, slot).map(|id| (id, MENU));
+    }
     let pack = PACK_ASKED.lock().ok().and_then(|mut a| a.iter().position(|p| *p == uuid).map(|at| a.remove(at)));
     if pack.is_some() {
         return tend_pack(host, player).map(|id| (id, ""));
@@ -632,7 +814,7 @@ pub(crate) fn open_asked(host: &mut dyn ServerHost, player: PlayerRef) -> Option
     let mut nbt = doll_menu::stand_nbt();
     nbt.insert("CustomName".into(), Tag::String(doll.name.into()));
     let id = host.summon(&dimension, "minecraft:armor_stand", at, nbt)?;
-    CARRIED.lock().ok()?.insert(id, Carried { player: uuid, slot, doll, idle: 0 });
+    CARRIED.lock().ok()?.insert(id, Carried { player: uuid, spot: Spot::Worn(slot), held: Vec::new(), doll, idle: 0 });
     if DOLL.set(host, Holder::Entity(id), data).is_err() {
         discard(host, id);
         return None;
@@ -686,8 +868,8 @@ fn stack_with(stack: &DollStack, doll: &'static Doll, data: &DollData) -> DollSt
     if !stack.container().iter().any(|(i, _)| *i == crate::NAME_IN_ITEM) && crate::name_in(doll, stack) == data.nickname {
         container.retain(|(i, _)| *i != crate::NAME_IN_ITEM);
     }
-    // Her mark stays.
-    container.extend(stack.container().iter().filter(|(i, _)| *i == crate::tend::MARK_IN_ITEM).cloned());
+    // Her mark stays, and the post she was picked up from.
+    container.extend(stack.container().iter().filter(|(i, _)| [crate::tend::MARK_IN_ITEM, crate::posts::POST_IN_ITEM].contains(i)).cloned());
     let mut out = stack.clone();
     let mut extra = out.extra.take().unwrap_or_default();
     extra.container = container;
@@ -703,11 +885,15 @@ pub(crate) fn save(host: &mut dyn ServerHost, holder: Holder, data: DollData) ->
         if DONE.lock().is_ok_and(|d| d.contains(&id)) {
             return false;
         }
-        let carried = CARRIED.lock().ok().and_then(|c| c.get(&id).map(|c| (c.player, c.slot, c.doll)));
-        if let Some((player, slot, doll)) = carried
-            && write(host, player, slot, doll, &data).is_none()
-        {
-            return false;
+        let carried = CARRIED.lock().ok().and_then(|c| c.get(&id).map(|c| (c.player, c.spot.clone(), c.doll)));
+        if let Some((player, spot, doll)) = carried {
+            let wrote = match spot {
+                Spot::Worn(slot) => write(host, player, slot, doll, &data),
+                spot => write_spot(host, id, player, &spot, doll, &data),
+            };
+            if wrote.is_none() {
+                return false;
+            }
         }
     }
     DOLL.set(host, holder, data).is_ok()
@@ -721,6 +907,24 @@ fn write(host: &mut dyn ServerHost, player: u128, slot: usize, doll: &'static Do
     let was = DollStack::from_game(host, &was).filter(|s| s.item == doll.item)?;
     place.0 = ItemResource::of(&stack_with(&was, doll, data).to_game(host)?);
     ACCESSORIES.set(host, holder, items).ok()
+}
+
+fn write_spot(host: &mut dyn ServerHost, id: u32, player: u128, spot: &Spot, doll: &'static Doll, data: &DollData) -> Option<()> {
+    let held = CARRIED.lock().ok()?.get(&id)?.held.clone();
+    let was = at_spot(host, player, spot).filter(|s| held.contains(s))?;
+    let new = stack_with(&was, doll, data);
+    if new == was {
+        return Some(());
+    }
+    swap_spot(host, player, spot, &was, Some(&new))?;
+    // As it reads back, which is what it is compared with.
+    let now = at_spot(host, player, spot)?;
+    if let Some(c) = CARRIED.lock().ok()?.get_mut(&id) {
+        let first = c.held.first().cloned();
+        c.held = first.into_iter().chain([was, now]).collect();
+        c.held.dedup();
+    }
+    Some(())
 }
 
 /// Carrier `id` done with. Its level may not be in place: then it goes in its own next tick.
@@ -737,16 +941,33 @@ fn discard(host: &mut dyn ServerHost, id: u32) {
 }
 
 fn tick_carriers(host: &mut dyn ServerHost) {
-    let carriers: Vec<(u32, u128, usize, &'static Doll)> = match CARRIED.lock() {
-        Ok(c) if !c.is_empty() => c.iter().map(|(id, c)| (*id, c.player, c.slot, c.doll)).collect(),
+    let carriers: Vec<(u32, u128, Spot, &'static Doll)> = match CARRIED.lock() {
+        Ok(c) if !c.is_empty() => c.iter().map(|(id, c)| (*id, c.player, c.spot.clone(), c.doll)).collect(),
         _ => return,
     };
-    for (id, player, slot, doll) in carriers {
+    for (id, player, spot, doll) in carriers {
         let selling = doll.name == goals::JOON && crate::joon_play::shows(id);
         let backs = crate::OPEN.lock().is_ok_and(|o| o.get(&player).is_some_and(|(d, _)| *d == id)) || doll_menu::backs(id);
         let shown = backs && host.menu_contents(player).is_some();
         // Taken off (a death, a command) while open: the screen goes with it.
-        if !on_back(host, player).iter().any(|(s, item)| *s == slot && item == doll.item) {
+        let near = match &spot {
+            Spot::Block { dimension, pos, .. } => host.player(player).is_some_and(|p| {
+                p.level(host).is_some_and(|l| l.dimension_id() == dimension.as_str())
+                    && p.entity().position(host).is_some_and(|at| {
+                        (0..3).map(|i| (f64::from(pos[i]) + 0.5 - at[i]).powi(2)).sum::<f64>() <= BLOCK_REACH * BLOCK_REACH
+                    })
+            }),
+            _ => true,
+        };
+        if near
+            && !matches!(spot, Spot::Worn(_))
+            && let Some(now) = at_spot(host, player, &spot)
+            && let Some(c) = CARRIED.lock().ok().as_mut().and_then(|c| c.get_mut(&id))
+            && c.held.contains(&now)
+        {
+            c.held = vec![now];
+        }
+        if !near || !in_place(host, id) {
             if shown {
                 host.close_menu(player);
             } else {

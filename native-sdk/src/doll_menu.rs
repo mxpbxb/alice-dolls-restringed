@@ -513,6 +513,9 @@ impl ResourceHandler<ItemResource> for DollInventory {
         let Ok(mut data) = DOLL.get(host, self.holder()) else { return 0 };
         let limit = self.capacity_for(host, &data, index, resource);
         let Some(mut candidate) = DollStack::from_game(host, resource.as_stack()) else { return 0 };
+        if !self.1 && crate::worn::is_herself(self.0.id(), &candidate) {
+            return 0;
+        }
         let Some(slot) = Self::slot(&mut data, index) else { return 0 };
         if slot.as_ref().is_some_and(|stack| !same_kind(stack, &candidate)) {
             return 0;
@@ -605,6 +608,10 @@ pub(crate) fn big_click(
     let Some(player) = host.player(uuid) else { return false };
     let Some(menu) = player.container_menu(host) else { return false };
     let holder = Holder::Entity(doll);
+    // What the click moves is moved before it is saved: with her item gone it could not be.
+    if !crate::worn::in_place(host, doll) {
+        return false;
+    }
     let Ok(mut data) = DOLL.get(host, holder) else { return false };
     let Some(name) = doll_of(host, doll).map(|d| d.name) else { return false };
     let Some(limit) = stack_limit(name, &data) else { return false };

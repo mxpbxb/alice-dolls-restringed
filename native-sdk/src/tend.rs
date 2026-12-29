@@ -1216,11 +1216,15 @@ impl Mod {
                 self.open_ender(host, uuid, player.entity().id());
                 return;
             }
-            Want::Pack(id) | Want::Slots(id) => id,
+            Want::Pack(id) | Want::Menu(id) | Want::Slots(id) => id,
         };
         let id = match with_tag(w.tag).filter(|_| w.tag != 0 && host.entity(id).is_none()).filter(|n| host.entity(*n).is_some()) {
             Some(back) => {
-                w.what = if matches!(w.what, Want::Slots(_)) { Want::Slots(back) } else { Want::Pack(back) };
+                w.what = match w.what {
+                    Want::Slots(_) => Want::Slots(back),
+                    Want::Menu(_) => Want::Menu(back),
+                    _ => Want::Pack(back),
+                };
                 back
             }
             None => id,
@@ -1241,9 +1245,11 @@ impl Mod {
         }
         match w.what {
             Want::Slots(_) => self.open_tend_slots(host, uuid, id),
+            Want::Menu(_) => self.open_panel(host, uuid, id),
             _ => self.open_inventory(host, uuid, id),
         }
-        let open = [&crate::OPEN, &crate::BAUBLE_OPEN].iter().any(|o| o.lock().is_ok_and(|o| o.get(&uuid).is_some_and(|(d, _)| *d == id)));
+        let open = [&crate::OPEN, &crate::BAUBLE_OPEN].iter().any(|o| o.lock().is_ok_and(|o| o.get(&uuid).is_some_and(|(d, _)| *d == id)))
+            || crate::panel::open_of(uuid).is_some_and(|(_, d)| d == id);
         if open {
             return;
         }
@@ -1477,16 +1483,27 @@ impl Mod {
             }
             Action::Open => {
                 away(host);
-                if !crate::known(ids[0]).is_some_and(|k| k.owner == player) {
-                    crate::PENDING.lock().ok().map(|mut q| q.push((player, ids[0])));
-                } else if crate::seen(ids[0]).is_some_and(|s| s.dimension != p.dimension) {
+                let k = crate::known(ids[0]);
+                let special = k.as_ref().is_some_and(|k| [crate::goals::YUKARI, crate::goals::SATORI, crate::goals::JOON].contains(&k.doll.name));
+                let afar = crate::seen(ids[0]).is_some_and(|s| s.dimension != p.dimension);
+                if afar && k.as_ref().is_some_and(|k| k.doll.name == crate::goals::YUKARI) {
+                    crate::ask_gaps(host, player, p.entity_id as u32);
+                } else if afar && k.as_ref().is_some_and(|k| k.doll.name == crate::goals::SATORI) {
+                    crate::satori::used(player);
+                } else if !k.is_some_and(|k| k.owner == player) {
+                    if special {
+                        crate::panel::ask(player, ids[0]);
+                    } else {
+                        crate::PENDING.lock().ok().map(|mut q| q.push((player, ids[0])));
+                    }
+                } else if afar {
                     tell(host, "that doll is in another dimension: use Bring here first");
                 } else {
                     if host.entity(ids[0]).is_none() {
                         crate::posts::hold_for(host, ids[0]);
                         tell(host, "fetching that doll's things");
                     }
-                    want(player, Want::Pack(ids[0]));
+                    want(player, if special { Want::Menu(ids[0]) } else { Want::Pack(ids[0]) });
                 }
                 return;
             }
@@ -1829,6 +1846,7 @@ enum OffBack {
 #[derive(Clone, Copy)]
 enum Want {
     Pack(u32),
+    Menu(u32),
     Slots(u32),
     Ender,
 }
@@ -1854,7 +1872,7 @@ pub(crate) fn forget(player: u128) {
 
 fn want(player: u128, what: Want) {
     let tag = match what {
-        Want::Pack(id) | Want::Slots(id) => crate::tag_of(id),
+        Want::Pack(id) | Want::Menu(id) | Want::Slots(id) => crate::tag_of(id),
         Want::Ender => 0,
     };
     if let Ok(mut q) = WANTED.lock() {
@@ -2475,7 +2493,7 @@ fn my_stance(host: &dyn mod_api::ClientHost, id: u32) -> Option<(u8, f32)> {
     CLIENT.lock().ok()?.stance.map(|(k, at)| (k, at.elapsed().as_secs_f32())).filter(|(k, t)| *k != crate::tend_lance::THRUST_ONE || *t < 0.4)
 }
 
-fn me_wearing(host: &dyn mod_api::ClientHost) -> bool {
+pub(crate) fn me_wearing(host: &dyn mod_api::ClientHost) -> bool {
     host.local_player().is_some_and(|p| wearer(p.entity().id()))
 }
 

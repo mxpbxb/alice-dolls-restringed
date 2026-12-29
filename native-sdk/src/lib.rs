@@ -104,6 +104,8 @@ const CHIP_STACK: u32 = 32;
 pub(crate) const STACK_CHIPS: usize = 2;
 /// The Fire Chip: the Fire Protect Bauble's guard, and every third blow of hers burns.
 pub(crate) const FIRE_CHIP: &str = "alice_dolls:fire_chip";
+/// The Shulk Chip, for any doll: her menu opens from her item, in any slot.
+pub(crate) const SHULK_CHIP: &str = "alice_dolls:shulk_chip";
 const FIRE_BAUBLE: &str = "alice_dolls:fire_protect_bauble";
 
 fn chip_stack(data: &DollData) -> u32 {
@@ -1801,7 +1803,7 @@ fn health_tag(health: u32, max: u32) -> String {
 const FAVOUR_FIRST: f64 = 100.0;
 const FAVOUR_GROWTH: f64 = 1.75;
 /// What one Point item is worth.
-const POINT_FAVOUR: u32 = 5;
+const POINT_FAVOUR: u32 = 15;
 /// A Max Doll Point (Touhou Items) is four Point items in one, and worth all four.
 const MAX_POINT_FAVOUR: u32 = POINT_FAVOUR * 4;
 /// What Russia and Moscow earn for each stack they pick up, and for each quarter hour they follow
@@ -2891,6 +2893,24 @@ fn swap_button(host: &dyn ClientHost, screen: &mod_api::ScreenView<'_>) -> Optio
 
 fn over(r: [f32; 4], p: [f32; 2]) -> bool {
     p[0] >= r[0] && p[0] < r[0] + r[2] && p[1] >= r[1] && p[1] < r[1] + r[3]
+}
+
+/// A doll item right-clicked on this client whose menu is to open: the menu's slot, not yet sent.
+static CLIENT_ITEM: Mutex<Option<u16>> = Mutex::new(None);
+
+/// The slot under the pointer, when it holds a doll whose menu a right-click opens: one with a
+/// Shulk Chip in. A cursor with something on it is the game's.
+fn doll_slot_under(host: &dyn ClientHost, screen: &mod_api::ScreenView<'_>) -> Option<u16> {
+    let menu = host.local_player()?.container_menu(host)?;
+    if menu.carried(host).flatten().is_some() {
+        return None;
+    }
+    let slot = menu.slot_boxes(host)?.iter().position(|b| b.is_some_and(|b| over(b, screen.mouse)))?;
+    let stack = ItemStack::from_game(host, &menu.slot(host, slot)??)?;
+    let opens = doll_for_item(&stack.item).is_some()
+        && !tend::is_hers(&stack)
+        && (worn::has_shulk_chip(&stack) || tend::me_wearing(host));
+    if opens { u16::try_from(slot).ok() } else { None }
 }
 
 fn draw_swap(host: &dyn ClientHost, draw: &mut dyn mod_api::DrawContext, screen: &mod_api::ScreenView<'_>) {
@@ -4042,6 +4062,10 @@ impl Mod {
             return Flow::Cancel;
         }
         // A doll takes orders from the player who made it, and no one else: not even with a Doll Core.
+        if data.owner != player.uuid && data.owner != 0 && tend::worn_by(player.uuid) {
+            panel::ask(player.uuid, id);
+            return Flow::Cancel;
+        }
         if data.owner != player.uuid {
             let text = format!("{name} : You are not my owner!");
             host.action_bar(player.uuid, Text::literal(text));
@@ -4895,8 +4919,10 @@ impl Mod {
             && grow_items(&mut items, slots_for(doll, &data))
         {
             data.items = items.clone();
-            goals::put_inventory(id, items.clone());
-            let _ = DOLL.set(host, holder, data.clone());
+            if worn::carried(id).is_none() {
+                goals::put_inventory(id, items.clone());
+            }
+            let _ = worn::save(host, holder, data.clone());
         }
         let size = items.len();
         let name = doll_of(host, id).map_or("Doll", |d| d.name);
@@ -5265,7 +5291,82 @@ fn spawn_doll(
     Some(id)
 }
 
+/// Whether `player` may open and work the menu of the doll with `data`.
+pub(crate) fn may_open(player: u128, data: &DollData) -> bool {
+    data.owner == player || tend::worn_by(player)
+}
+
+/// What a doll put down from her item's menu does next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PutDown {
+    /// This mode.
+    Mode(u8),
+    /// Off to this player with her trades: Joon.
+    Visit(u128),
+}
+
+/// Dolls to put down from their items' menus, in their level's tick: the player, her carrier.
+static PUT_DOWNS: Mutex<Vec<(u128, u32, PutDown)>> = Mutex::new(Vec::new());
+
+pub(crate) fn put_down(player: u128, carrier: u32, then: PutDown) {
+    PUT_DOWNS.lock().ok().filter(|q| q.len() < 64).map(|mut q| q.push((player, carrier, then)));
+}
+
+/// A block and a half ahead of someone at `at` facing `yaw`.
+fn ahead(at: [f64; 3], yaw: f32) -> [f64; 3] {
+    let turn = f64::from(yaw).to_radians();
+    [at[0] - turn.sin() * 1.5, at[1], at[2] + turn.cos() * 1.5]
+}
+
 impl Mod {
+    /// The doll whose item's menu is carrier `id`'s, put down in front of `player`.
+    fn put_down_now(&self, host: &mut dyn ServerHost, player: u128, id: u32, then: PutDown) {
+        let Some(p) = host.server_players().into_iter().find(|p| p.uuid == player) else { return };
+        if worn::carried(id) != Some(player) {
+            return;
+        }
+        let Some(doll) = doll_of(host, id) else { return };
+        if let Some((label, max)) = doll_limit(doll.name)
+            && active_like(player, doll.name) >= max
+            && !host.player_stacks(player).get(36).cloned().flatten().is_some_and(|s| s.item == "minecraft:wooden_axe")
+        {
+            host.action_bar(player, Text::literal(format!("{label} : you can only have {max} out at once")));
+            return;
+        }
+        use mod_api::HostBlockStates;
+        // In front of them, or where they stand with a wall there.
+        let front = ahead(p.position, p.yaw);
+        let clear = host.level(&p.dimension).is_some_and(|level| {
+            (0..2).all(|up| {
+                let pos = [front[0].floor() as i32, front[1].floor() as i32 + up, front[2].floor() as i32];
+                level.block_state(host, pos).and_then(|s| host.block_states().replaceable(s)) == Some(true)
+            })
+        });
+        let at = if clear { front } else { p.position };
+        // The item goes first, so she and what she carries are never in two places.
+        let Some(taken) = worn::take_out(host, id) else {
+            host.action_bar(player, Text::literal(format!("{} : I'm not where you opened me any more", doll.name)));
+            return;
+        };
+        let new = spawn_doll(host, player, &p.dimension, at, &taken, |data| {
+            if let PutDown::Mode(mode) = then
+                && !follow_only(doll.name)
+            {
+                data.mode = mode;
+            }
+        });
+        let Some(new) = new else {
+            give_or_drop(host, &p, vec![taken]);
+            host.action_bar(player, Text::literal(format!("{} : there is no room here", doll.name)));
+            return;
+        };
+        let data = DOLL.get(host, Holder::Entity(new)).unwrap_or_default();
+        match then {
+            PutDown::Mode(_) => host.action_bar(player, Text::literal(format!("{} : {}", doll.name, mode_name(data.mode)))),
+            PutDown::Visit(to) => self.start_visit(host, new, &data, to),
+        }
+    }
+
     /// Alice's name box: the one doll ticked in `player`'s panel of their dolls takes `name` ("" takes
     /// her name away), if she is a small doll or a Goliath.
     fn alice_rename(&self, host: &mut dyn ServerHost, player: u128, name: &str) {
@@ -5699,6 +5800,12 @@ impl mod_api::IPayloadHandler for DollPacket {
             if let Ok(player) = context.player() {
                 naming::received(player.uuid(), &bytes.0);
             }
+        } else if self.0 == net::ITEM_MENU {
+            if let Ok(player) = context.player()
+                && let [low, high] = bytes.0[..]
+            {
+                worn::ask_item(player.uuid(), usize::from(u16::from_le_bytes([low, high])));
+            }
         } else if self.0 == net::PANEL {
             if let Ok(player) = context.player()
                 && let [slot, shift, right] = bytes.0[..]
@@ -5812,6 +5919,10 @@ fn send_doll_packet(host: &mut dyn ServerHost, uuid: u128, channel: &str, bytes:
     /// A doll item that carries an inventory lists it, as a shulker box does.
     fn doll_tooltip(host: &dyn ClientHost, event: &mut TooltipEvent<'_>) {
         let Some(stack) = ItemStack::from_game(host, event.stack) else { return };
+        if worn::has_shulk_chip(&stack) {
+            let line = "§7Right-click her in a slot to open her menu";
+            event.lines.push((host.text_from_legacy(line).unwrap_or_else(|_| Text::literal(line)), u32::MAX));
+        }
         // Its extension parts by name, not the stack that holds them.
         let held: Vec<(u8, ItemStack)> = stack
             .container()
@@ -5983,6 +6094,7 @@ impl Hooks for Mod {
         payloads.optional().play_to_server(mod_api::PayloadId(net::REMOTE_INPUT.into()), std::sync::Arc::new(DollPacket(net::REMOTE_INPUT)));
         // A doll's menu: optional both ways, so a client without it still joins.
         payloads.optional().play_to_server(mod_api::PayloadId(net::PANEL.into()), std::sync::Arc::new(DollPacket(net::PANEL)));
+        payloads.optional().play_to_server(mod_api::PayloadId(net::ITEM_MENU.into()), std::sync::Arc::new(DollPacket(net::ITEM_MENU)));
         payloads.optional().play_to_server(mod_api::PayloadId(net::NAME.into()), std::sync::Arc::new(DollPacket(net::NAME)));
         payloads.optional().play_to_client(mod_api::PayloadId(net::GAPS.into()), Some(std::sync::Arc::new(DollPacket(net::GAPS))));
         payloads.optional().play_to_client(mod_api::PayloadId(net::TEND.into()), Some(std::sync::Arc::new(DollPacket(net::TEND))));
@@ -6221,6 +6333,13 @@ impl Hooks for Mod {
             }
             return Flow::Cancel;
         }
+        if event.button == 1
+            && event.modifiers & 1 == 0
+            && let Some(slot) = doll_slot_under(host, event.screen)
+        {
+            CLIENT_ITEM.lock().ok().map(|mut s| *s = Some(slot));
+            return Flow::Cancel;
+        }
         if tend_ui::ours(host, event.screen.id) {
             tend_ui::pressed(event.screen.rect, event.screen.mouse, event.button);
             return Flow::Cancel;
@@ -6342,6 +6461,9 @@ impl Hooks for Mod {
         }
         if swap == Some(false) {
             tend_ui::open_pack();
+        }
+        if let Some(slot) = CLIENT_ITEM.lock().ok().and_then(|mut s| s.take()) {
+            let _ = host.send_payload_to_server(&mod_api::PayloadId(net::ITEM_MENU.into()), mod_api::PayloadBytes(slot.to_le_bytes().to_vec()));
         }
         if let Some(name) = naming::take_to_send() {
             let _ = host.send_payload_to_server(&mod_api::PayloadId(net::NAME.into()), mod_api::PayloadBytes(name.into_bytes()));
@@ -6945,13 +7067,6 @@ impl Hooks for Mod {
         for player in bells {
             self.open_bell(host, player);
         }
-        for (player, slot, shift, right) in panel::take_clicks() {
-            if let Some((window, doll)) = panel::open_of(player) {
-                self.panel_clicked(host, player, window, doll, slot, shift);
-            } else if let Some((window, doll)) = filter::open_of(player) {
-                self.filter_clicked(host, player, window, doll, slot, shift, right);
-            }
-        }
         for (player, name) in naming::take_received() {
             {
                 self.alice_rename(host, player, &name);
@@ -7050,6 +7165,29 @@ impl Hooks for Mod {
     /// the game's then, and the game backs no menu's slots.
     fn level_tick_post(&self, host: HostSide<'_>, _: &mut mod_api::LevelTickPostEvent) {
         let HostSide::Server(host) = host else { return };
+        // What was clicked in the menus of dolls in this level.
+        for uuid in panel::clickers().into_iter().collect::<std::collections::HashSet<_>>() {
+            let level = host.player(uuid).and_then(|p| p.level(host)).map(|l| l.dimension_id().to_owned());
+            if level.as_deref().is_some_and(|l| l != host.dimension()) {
+                continue;
+            }
+            for (player, slot, shift, right) in panel::take_clicks(uuid) {
+                if let Some((window, doll)) = panel::open_of(player) {
+                    self.panel_clicked(host, player, window, doll, slot, shift);
+                } else if let Some((window, doll)) = filter::open_of(player) {
+                    self.filter_clicked(host, player, window, doll, slot, shift, right);
+                }
+            }
+        }
+        let downs = PUT_DOWNS.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
+        for (uuid, id, then) in downs {
+            let Some(player) = host.player(uuid) else { continue };
+            if player.level(host).is_none_or(|level| level.dimension_id() != host.dimension()) {
+                PUT_DOWNS.lock().ok().map(|mut q| q.push((uuid, id, then)));
+                continue;
+            }
+            self.put_down_now(host, uuid, id, then);
+        }
         for uuid in worn::waiting().into_iter().chain(tend::waiting()) {
             let Some(player) = host.player(uuid) else {
                 worn::forget(uuid);
@@ -7060,6 +7198,10 @@ impl Hooks for Mod {
                 continue;
             }
             if let Some((id, name)) = worn::open_asked(host, player) {
+                if name == worn::MENU {
+                    self.open_panel(host, uuid, id);
+                    continue;
+                }
                 if name == goals::JOON {
                     self.open_joon(host, uuid, id, joon_play::View::Edit);
                     continue;
@@ -8777,7 +8919,26 @@ mod tests {
     }
 
     #[test]
+    fn a_shulk_chip_fits_every_doll() {
+        assert!(DOLLS.iter().all(|d| remote::fits(d.name, SHULK_CHIP)));
+        let mut item = ItemStack::new("alice_dolls:yukari_doll", 1);
+        assert!(!worn::has_shulk_chip(&item));
+        let mut holder = ItemStack::new("minecraft:paper", 1);
+        holder.extra = Some(Box::new(StackData { container: vec![(0, ItemStack::new(SHULK_CHIP, 1))], ..StackData::default() }));
+        item.extra = Some(Box::new(StackData { container: vec![(EXTENSIONS_IN_ITEM, holder)], ..StackData::default() }));
+        assert!(worn::has_shulk_chip(&item));
+    }
+
+    #[test]
+    fn a_doll_is_put_down_in_front() {
+        let near = |a: [f64; 3], b: [f64; 3]| (0..3).all(|i| (a[i] - b[i]).abs() < 1e-6);
+        assert!(near(ahead([0.0, 64.0, 0.0], 0.0), [0.0, 64.0, 1.5]));
+        assert!(near(ahead([0.0, 64.0, 0.0], 90.0), [-1.5, 64.0, 0.0]));
+    }
+
+    #[test]
     fn a_max_doll_point_is_worth_four_doll_points() {
+        assert_eq!(POINT_FAVOUR, 15);
         assert_eq!(point_favour("thkaguyamod:max_doll_point"), Some(4 * POINT_FAVOUR));
     }
 

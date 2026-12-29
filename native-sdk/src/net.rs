@@ -16,6 +16,8 @@ pub const SCROLL: &str = "alice_dolls_native:scroll";
 pub const ENDER: &str = "alice_dolls_native:ender";
 /// Client to server: a button of a doll's menu or filter screen was clicked: [button, shift, right].
 pub const PANEL: &str = "alice_dolls_native:panel";
+/// A doll item right-clicked in a slot of an open screen: the menu's slot.
+pub const ITEM_MENU: &str = "alice_dolls_native:item_menu";
 /// A doll's name, typed over her menu (client to server).
 pub const NAME: &str = "alice_dolls_native:name";
 /// Server to client: ask Yukari Gaps for the travel screen from this Yukari Doll (her id, u32 LE).

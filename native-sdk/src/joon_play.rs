@@ -116,7 +116,7 @@ fn offered(data: &DollData, viewer: u128) -> Vec<Trade> {
 fn allowed(data: &DollData, doll: u32, player: u128, view: View) -> bool {
     match view {
         View::Trade => visiting(doll) == Some(player),
-        View::Edit => data.owner == player && !is_visiting(doll),
+        View::Edit => crate::may_open(player, data) && !is_visiting(doll),
     }
 }
 
@@ -337,10 +337,6 @@ impl Mod {
                 crate::PENDING.lock().ok().map(|mut p| p.push((player, doll)));
                 return;
             }
-            JoonAct::Send { .. } if owner && crate::worn::carried(doll).is_some() => {
-                bar(host, player, format!("{} : put me down first, then I can go and see them", goals::JOON));
-                return;
-            }
             JoonAct::Send { player: to } if owner => {
                 if !data.trades.iter().any(Trade::is_set) {
                     bar(host, player, format!("{} : set a trade first", goals::JOON));
@@ -355,6 +351,11 @@ impl Mod {
                     return;
                 }
                 self.close_joon(host, player);
+                // Off a back or out of a slot she is put down first; her visit over, she follows.
+                if crate::worn::carried(doll).is_some() {
+                    crate::put_down(player, doll, crate::PutDown::Visit(to.uuid));
+                    return;
+                }
                 self.start_visit(host, doll, &data, to.uuid);
                 return;
             }
@@ -441,7 +442,7 @@ impl Mod {
     }
 
     /// Joon `doll` goes to `target`, with her trades, for `VISIT_TICKS`.
-    fn start_visit(&self, host: &mut dyn ServerHost, doll: u32, data: &DollData, target: u128) {
+    pub(crate) fn start_visit(&self, host: &mut dyn ServerHost, doll: u32, data: &DollData, target: u128) {
         let Some(dimension) = host.entity(doll).and_then(|e| e.level(host)).map(|l| l.dimension_id().to_owned()) else { return };
         let players = host.server_players();
         let Some(t) = players.iter().find(|p| p.uuid == target && p.dimension == dimension) else {

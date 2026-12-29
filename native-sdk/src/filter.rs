@@ -127,7 +127,7 @@ fn cells(data: &DollData) -> Vec<Option<ItemStack>> {
 impl Mod {
     pub(crate) fn open_filter(&self, host: &mut dyn ServerHost, player: u128, id: u32) {
         let Ok(data) = DOLL.get(host, Holder::Entity(id)) else { return };
-        if data.owner != player {
+        if !crate::may_open(player, &data) {
             return;
         }
         let name = crate::doll_of(host, id).map_or("Doll", |d| d.name);
@@ -145,7 +145,7 @@ impl Mod {
             return;
         }
         let mut data = DOLL.get(host, holder).unwrap_or_default();
-        if data.owner != player {
+        if !crate::may_open(player, &data) {
             return;
         }
         data.filter.resize(CELLS, None);
@@ -194,7 +194,7 @@ impl Mod {
             _ => return,
         }
         doll_menu::set_buttons(id, cells(&data));
-        let _ = DOLL.set(host, holder, data);
+        let _ = crate::worn::save(host, holder, data);
         doll_menu::refresh_filter(host, player, id, window);
     }
 
