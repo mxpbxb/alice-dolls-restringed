@@ -47,6 +47,11 @@ static STATE: LazyLock<Mutex<State>> = LazyLock::new(Default::default);
 /// Phantom clones cleared while their chunk wasn't loaded, by tag: gone as soon as they tick.
 static CLEARED: LazyLock<Mutex<HashSet<u64>>> = LazyLock::new(Default::default);
 
+/// How many looks in a row (one a second) each remembered phantom wasn't where she was left, with her
+/// chunk loaded.
+static MISSED: LazyLock<Mutex<HashMap<u32, u32>>> = LazyLock::new(Default::default);
+const GONE_AFTER: u32 = 15;
+
 /// Whether `id` stands for a doll not loaded since the server started.
 pub(crate) fn is_memo(id: u32) -> bool {
     (FIRST..LAST).contains(&id)
@@ -204,6 +209,46 @@ fn save() {
     }
 }
 
+/// One more look at the phantoms remembered, with those whose chunk is loaded: the ones to forget.
+fn missing(memos: &[u32], loaded: &HashSet<u32>) -> Vec<u32> {
+    let Ok(mut missed) = MISSED.lock() else { return Vec::new() };
+    missed.retain(|id, _| loaded.contains(id));
+    let gone: Vec<u32> = memos
+        .iter()
+        .copied()
+        .filter(|id| loaded.contains(id))
+        .filter(|id| {
+            let n = missed.entry(*id).or_default();
+            *n += 1;
+            *n >= GONE_AFTER
+        })
+        .collect();
+    for id in &gone {
+        missed.remove(id);
+    }
+    gone
+}
+
+/// Remembered phantoms that died are forgotten: her chunk has long been loaded, and she isn't in it.
+/// One that is somewhere else after all is known again from her first tick.
+fn drop_missing(host: &dyn ServerHost) {
+    let ids: Vec<u32> = KNOWN.lock().map(|k| k.keys().copied().filter(|id| is_memo(*id)).collect()).unwrap_or_default();
+    let ids: Vec<u32> = ids.into_iter().filter(|id| tend::is_clone(*id)).collect();
+    let seen: Vec<(u32, Seen)> =
+        SEEN.lock().map(|s| ids.iter().filter_map(|id| Some((*id, s.get(id)?.clone()))).collect()).unwrap_or_default();
+    let loaded: HashSet<u32> = seen
+        .into_iter()
+        .filter(|(_, s)| {
+            let chunk = [(s.at[0].floor() as i32) >> 4, (s.at[2].floor() as i32) >> 4];
+            host.level(&s.dimension).is_some_and(|level| host.chunk(level, chunk).is_some())
+        })
+        .map(|(id, _)| id)
+        .collect();
+    for id in missing(&ids, &loaded) {
+        forget(id);
+    }
+}
+
 /// Each server tick.
 pub(crate) fn tick(host: &mut dyn ServerHost) {
     let (tick, was) = match STATE.lock() {
@@ -219,6 +264,7 @@ pub(crate) fn tick(host: &mut dyn ServerHost) {
             change_world(world);
             return;
         }
+        drop_missing(host);
     }
     if tick % EVERY == 0 {
         save();
@@ -245,6 +291,21 @@ pub(crate) fn not_there(tag: u64) -> Option<String> {
 mod tests {
     use super::*;
     use crate::goals;
+
+    #[test]
+    fn a_phantom_not_where_she_was_left_is_forgotten() {
+        let (here, away) = (LAST - 1, LAST - 2);
+        let loaded = HashSet::from([here]);
+        for _ in 1..GONE_AFTER {
+            assert!(missing(&[here, away], &loaded).is_empty());
+        }
+        // Her chunk unloads: the count starts again.
+        assert!(missing(&[here, away], &HashSet::new()).is_empty());
+        for _ in 1..GONE_AFTER {
+            assert!(missing(&[here, away], &loaded).is_empty());
+        }
+        assert_eq!(missing(&[here, away], &loaded), vec![here]);
+    }
 
     fn memo(tag: u64) -> Memo {
         Memo {

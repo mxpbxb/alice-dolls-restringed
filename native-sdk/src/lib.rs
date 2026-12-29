@@ -1163,6 +1163,12 @@ fn claim_tag(id: u32, tag: u64) -> Vec<u32> {
     stale
 }
 
+/// Whether a doll with this health is one still: not gone (no body), nor dead. One whose health can't
+/// be read is taken to be.
+fn stands(health: Option<Option<f32>>) -> bool {
+    health.is_some_and(|h| h.is_none_or(|h| h > 0.0))
+}
+
 /// Dolls that died: the death's own drops are cleared.
 static DIED: LazyLock<Mutex<std::collections::HashSet<u32>>> = LazyLock::new(Default::default);
 
@@ -7631,7 +7637,7 @@ impl Hooks for Mod {
             self.store_items(host, from, items, true);
         }
         for (from, items) in goals::take_inventory_changes() {
-            if goals::chest_open() != Some(from) {
+            if goals::chest_open() != Some(from) && known(from).is_some() {
                 self.store_items(host, from, items, false);
             }
         }
@@ -7666,6 +7672,12 @@ impl Hooks for Mod {
         let id = event.entity;
         let holder = Holder::Entity(id);
         if !DOLL.has(host, holder).unwrap_or(false) {
+            return;
+        }
+        // Dead, it still ticks while its body falls over: it was forgotten as it died, and must not
+        // be known again, holding a place and a number no doll has.
+        if !stands(host.entity(id).and_then(|e| host.living(e)).map(|l| l.health(host))) {
+            forget(id);
             return;
         }
         // Its level is in place now: what waited for it.
@@ -8664,6 +8676,12 @@ mod tests {
         forget(900_109);
         forget(900_120);
         assert_eq!(active_like(owner, goals::PATCHOULI), 0);
+    }
+
+    #[test]
+    fn a_dead_doll_is_not_known_again_by_its_last_ticks() {
+        assert!(stands(Some(Some(0.5))) && stands(Some(None)));
+        assert!(!stands(Some(Some(0.0))) && !stands(None));
     }
 
     #[test]
