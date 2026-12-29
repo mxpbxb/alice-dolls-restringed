@@ -451,8 +451,22 @@ fn ooedo_after_blast(host: &mut dyn ServerHost, id: u32) {
     let text = if chip { "Ooedo Doll : no power or TNT left, back to your pocket" } else { "Ooedo Doll : back to your pocket" };
     host.action_bar(owner, Text::literal(text));
 }
-/// How far from her owner an unanchored patrolling doll may wander before she counts as lost.
+/// How far from where she began it an unanchored patrolling doll may wander before she counts as lost.
 const LOST_DISTANCE: f64 = 100.0;
+
+/// Where a doll now at `at` in `dimension` began her patrol: where she was first seen on it, for as
+/// long as she is, with no anchor to keep to.
+fn patrol_spot(data: &DollData, dimension: &str, at: [f64; 3]) -> Option<([i32; 3], String)> {
+    if goals::base_mode(data.mode) != goals::PATROL || data.anchor.is_some() || has_anchor_chip(data) {
+        return None;
+    }
+    data.patrol_from.clone().or_else(|| Some((at.map(|v| v.floor() as i32), dimension.to_owned())))
+}
+
+/// Whether a doll at `at` in `dimension` is lost, having begun her patrol at `from`.
+fn strayed(from: &([i32; 3], String), dimension: &str, at: [f64; 3]) -> bool {
+    from.1 != dimension || (0..3).map(|i| (at[i] - f64::from(from.0[i])).powi(2)).sum::<f64>() > LOST_DISTANCE * LOST_DISTANCE
+}
 /// Each doll's times lost, by her tag.
 static LOST_STRIKES: LazyLock<Mutex<HashMap<u64, u8>>> = LazyLock::new(Default::default);
 static NITORI_LAST: LazyLock<Mutex<HashMap<u32, u32>>> = LazyLock::new(Default::default);
@@ -597,6 +611,8 @@ struct DollData {
     standby_in: Option<String>,
     /// Where her Anchor Chip keeps her while she is on patrol, and in which dimension.
     chip_at: Option<([i32; 3], String)>,
+    /// Where she began the patrol she is on, and in which dimension ([`patrol_spot`]).
+    patrol_from: Option<([i32; 3], String)>,
     /// Nitori's power, in FE.
     energy: u32,
     /// The name its owner gave it with a name tag, shown after its title ("" for none): only the
@@ -638,6 +654,7 @@ impl Default for DollData {
             standby_at: None,
             standby_in: None,
             chip_at: None,
+            patrol_from: None,
             energy: 0,
             nickname: String::new(),
             phantom: false,
@@ -715,6 +732,10 @@ fn encode(data: &DollData) -> Result<Compound, AttachmentError> {
     if let Some((at, d)) = &data.chip_at {
         tag.insert("chip_at".into(), Tag::IntArray(at.to_vec()));
         tag.insert("chip_in".into(), Tag::String(d.as_str().into()));
+    }
+    if let Some((at, d)) = &data.patrol_from {
+        tag.insert("patrol_from".into(), Tag::IntArray(at.to_vec()));
+        tag.insert("patrol_in".into(), Tag::String(d.as_str().into()));
     }
     if !data.nickname.is_empty() {
         tag.insert("nickname".into(), Tag::String(data.nickname.as_str().into()));
@@ -815,6 +836,10 @@ fn decode(tag: &Compound) -> Result<DollData, AttachmentError> {
         },
         standby_in: match tag.get(&"standby_in".into()) {
             Some(Tag::String(s)) => s.to_string().ok(),
+            _ => None,
+        },
+        patrol_from: match (tag.get(&"patrol_from".into()), tag.get(&"patrol_in".into())) {
+            (Some(Tag::IntArray(v)), Some(Tag::String(d))) if v.len() == 3 => d.to_string().ok().map(|d| ([v[0], v[1], v[2]], d)),
             _ => None,
         },
         chip_at: match (tag.get(&"chip_at".into()), tag.get(&"chip_in".into())) {
@@ -4339,21 +4364,22 @@ impl Mod {
     }
 
     /// Doll `id` comes back to `player` as its item, with what it carries.
-    /// A doll on patrol with no anchor that wandered past [`LOST_DISTANCE`] from her owner (or into
-    /// another dimension) is lost: she goes back to their inventory, or with no room there comes
-    /// back to them on standby. Lost again, she goes to Alice if they have her.
+    /// A doll on patrol with no anchor that wandered past [`LOST_DISTANCE`] from where she began it
+    /// (or into another dimension) is lost: she goes back to her owner's inventory, or with no room
+    /// there comes to them and follows them. Lost again, she goes to Alice if they have her.
     fn lost_patrol(&self, host: &mut dyn ServerHost, id: u32, data: &mut DollData) -> bool {
-        if goals::base_mode(data.mode) != goals::PATROL || data.anchor.is_some() || has_anchor_chip(data) || data.phantom || tend::is_clone(id) || data.owner == 0 {
-            return false;
-        }
-        let Some(p) = host.server_players().into_iter().find(|p| p.uuid == data.owner) else { return false };
         let Some(e) = host.entity(id) else { return false };
         let (Some(at), Some(level)) = (e.position(host), e.level(host)) else { return false };
         let dimension = level.dimension_id().to_owned();
-        let far = dimension != p.dimension || (0..3).map(|i| (at[i] - p.position[i]).powi(2)).sum::<f64>() > LOST_DISTANCE * LOST_DISTANCE;
-        if !far {
+        let from = patrol_spot(data, &dimension, at);
+        if from != data.patrol_from {
+            data.patrol_from = from;
+            let _ = DOLL.set(host, Holder::Entity(id), data.clone());
+        }
+        if data.phantom || tend::is_clone(id) || data.owner == 0 || !data.patrol_from.as_ref().is_some_and(|f| strayed(f, &dimension, at)) {
             return false;
         }
+        let Some(p) = host.server_players().into_iter().find(|p| p.uuid == data.owner) else { return false };
         let Some(doll) = doll_of(host, id) else { return false };
         let name = if data.nickname.is_empty() { doll.name.to_owned() } else { data.nickname.clone() };
         let strikes = LOST_STRIKES.lock().map(|mut l| {
@@ -4391,18 +4417,17 @@ impl Mod {
         if room {
             let stacks = self.pocketed(host, id, data, &here);
             give_or_drop(host, &p, stacks);
-            host.action_bar(p.uuid, Text::literal(format!("{name} : I got lost without an anchor, I'm back in your inventory")));
+            host.action_bar(p.uuid, Text::literal(format!("{name} : I went too far from my patrol, I'm back in your inventory")));
         } else {
             let to = [p.position[0], p.position[1], p.position[2]];
             if !e.teleport_to_level(host, &p.dimension, to, None) {
                 return false;
             }
-            data.mode = goals::STANDBY;
-            data.standby_at = Some(to.map(|v| v.floor() as i32));
-            data.standby_in = Some(p.dimension.clone());
+            data.mode = goals::FOLLOW;
+            data.patrol_from = None;
             tell_state(id, data);
             let _ = DOLL.set(host, Holder::Entity(id), data.clone());
-            host.action_bar(p.uuid, Text::literal(format!("{name} : I got lost without an anchor, I'm waiting here on standby")));
+            host.action_bar(p.uuid, Text::literal(format!("{name} : I went too far from my patrol and you've no room for me, so I'm following you")));
         }
         true
     }
@@ -8875,6 +8900,7 @@ mod tests {
             standby_at: Some([4, 70, -9]),
             standby_in: Some("minecraft:the_nether".to_owned()),
             chip_at: Some(([4, 71, -9], "minecraft:the_nether".to_owned())),
+            patrol_from: Some(([5, 72, -8], "minecraft:overworld".to_owned())),
             energy: 31_500,
             nickname: "Little Bob".to_owned(),
             phantom: true,
@@ -8967,6 +8993,15 @@ mod tests {
         let mut data = DollData { mode: goals::PATROL, ..DollData::default() };
         assert_eq!(chip_spot(&data, home, [0.5, 64.0, 0.5]), None);
         data.extensions[0] = Some(ItemStack::new(ANCHOR_CHIP, 1));
+        // With no chip and no anchor she is lost a hundred blocks from where she began.
+        let mut plain = DollData { mode: goals::PATROL, ..DollData::default() };
+        plain.patrol_from = patrol_spot(&plain, home, [0.5, 64.0, 0.5]);
+        assert_eq!(patrol_spot(&plain, home, [70.0, 64.0, 0.0]), plain.patrol_from, "it stays where she began");
+        let from = plain.patrol_from.clone().unwrap();
+        assert!(!strayed(&from, home, [99.0, 64.0, 0.0]));
+        assert!(strayed(&from, home, [101.0, 64.0, 0.0]) && strayed(&from, "minecraft:the_nether", [0.0, 64.0, 0.0]));
+        plain.mode = goals::FOLLOW;
+        assert_eq!(patrol_spot(&plain, home, [70.0, 64.0, 0.0]), None);
         data.chip_at = chip_spot(&data, home, [0.5, 64.0, -0.5]);
         assert_eq!(data.chip_at, Some(([0, 64, -1], home.to_owned())));
         // She flies off to build, and it stays.
