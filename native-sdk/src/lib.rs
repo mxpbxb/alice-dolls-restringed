@@ -2610,6 +2610,18 @@ static SWITCHED: std::sync::LazyLock<Mutex<HashMap<u128, i32>>> = std::sync::Laz
 static CLIENT_SWITCH: Mutex<Option<i32>> = Mutex::new(None);
 /// Buttons of a doll's menu clicked on this client, not yet sent: (button, shift).
 static CLIENT_PANEL: Mutex<Vec<(u8, bool, bool)>> = Mutex::new(Vec::new());
+/// Has `player`'s client ask Yukari Gaps for its travel screen from Yukari `id`.
+pub(crate) fn ask_gaps(host: &mut dyn ServerHost, player: u128, id: u32) {
+    if let Some(p) = host.player(player) {
+        if tend::worn_by(player) {
+            p.entity().add_tag(host, net::GAPS_ALL_TAG);
+        } else {
+            p.entity().remove_tag(host, net::GAPS_ALL_TAG);
+        }
+    }
+    send_doll_packet(host, player, net::GAPS, &id.to_le_bytes());
+}
+
 /// A Yukari Doll the server asked this client to have Yukari Gaps open the travel screen from.
 static CLIENT_GAPS: Mutex<Option<u32>> = Mutex::new(None);
 /// The ender chest tab clicked on Moscow's screen: to the server on the next client tick.
@@ -7054,7 +7066,7 @@ impl Hooks for Mod {
                 }
                 if name == goals::YUKARI {
                     // Yukari Gaps opens its travel screen from her when the client asks it to.
-                    send_doll_packet(host, uuid, net::GAPS, &id.to_le_bytes());
+                    ask_gaps(host, uuid, id);
                     continue;
                 }
                 self.open_inventory(host, uuid, id);

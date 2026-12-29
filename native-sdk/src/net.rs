@@ -20,6 +20,8 @@ pub const PANEL: &str = "alice_dolls_native:panel";
 pub const NAME: &str = "alice_dolls_native:name";
 /// Server to client: ask Yukari Gaps for the travel screen from this Yukari Doll (her id, u32 LE).
 pub const GAPS: &str = "alice_dolls_native:gaps";
+/// What Yukari Gaps reads on a player whose next travel screen lists every gap.
+pub const GAPS_ALL_TAG: &str = "yukari_gap.open_all";
 /// Yukari Gaps' own request for that, which the client sends on.
 pub const GAPS_DOLL: &str = "yukari_gap_native:doll";
 /// A click on Moscow's screen the server does itself (her slots hold more than a stack).

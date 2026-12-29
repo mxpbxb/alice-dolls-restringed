@@ -318,7 +318,7 @@ impl Mod {
             OWN if name == goals::YUKARI => {
                 close(host);
                 // Yukari Gaps opens its travel screen from her when the client asks it to.
-                crate::send_doll_packet(host, player, crate::net::GAPS, &id.to_le_bytes());
+                crate::ask_gaps(host, player, id);
                 return;
             }
             OWN if name == goals::JOON => {
