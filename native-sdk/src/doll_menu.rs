@@ -86,6 +86,7 @@ pub(crate) fn open_slots(host: &mut dyn ServerHost, uuid: u128, id: u32, title: 
 /// The menu's slots backed; why not, when the game refuses, goes in the log.
 fn back(host: &mut dyn ServerHost, uuid: u128, window: i32, places: Vec<MenuSlotPlace>) -> bool {
     let Some(player) = host.player(uuid) else { return false };
+    crate::throw::backed(uuid, window, places.clone());
     match player.back_mod_menu_slots(host, window, places) {
         Ok(()) => true,
         Err(why) => {
@@ -124,9 +125,8 @@ pub(crate) fn refresh_filter(host: &mut dyn ServerHost, uuid: u128, id: u32, win
 }
 
 fn bind_filter(host: &mut dyn ServerHost, uuid: u128, entity: EntityRef, window: i32) -> bool {
-    let Some(player) = host.player(uuid) else { return false };
     let places = (0..BUTTON_SLOTS).map(|i| MenuSlotPlace::EntityItems { entity, slot: BUTTONS + i }).collect();
-    player.back_mod_menu_slots(host, window, places).is_ok()
+    back(host, uuid, window, places)
 }
 
 /// The menu's slots backed again, so the client sees the buttons as they are now.
@@ -140,7 +140,6 @@ pub(crate) fn refresh_panel(host: &mut dyn ServerHost, uuid: u128, id: u32, wind
 }
 
 fn bind_panel(host: &mut dyn ServerHost, uuid: u128, entity: EntityRef, window: i32, joon: bool) -> bool {
-    let Some(player) = host.player(uuid) else { return false };
     let buttons = (0..18).map(|i| BUTTONS + i);
     let baubles = (0..if joon { 0 } else { goals::BAUBLE_CELLS }).map(|cell| match goals::bauble_cell(cell, 0).flatten() {
         Some(slot) => BAUBLES + slot,
@@ -148,7 +147,7 @@ fn bind_panel(host: &mut dyn ServerHost, uuid: u128, entity: EntityRef, window: 
     });
     let parts = (0..remote::SLOTS).map(|column| EXTENSIONS + column);
     let places = buttons.chain(baubles).chain(parts).map(|slot| MenuSlotPlace::EntityItems { entity, slot }).collect();
-    player.back_mod_menu_slots(host, window, places).is_ok()
+    back(host, uuid, window, places)
 }
 
 /// The first bauble grid cell: where Moscow's ender chest tab sits.
@@ -250,7 +249,7 @@ pub(crate) fn open_ender(host: &mut dyn ServerHost, uuid: u128, id: u32) -> Opti
     let staged = DOLL.set(host, Holder::Entity(stand.id()), DollData { items, ..DollData::default() }).is_ok();
     STAND_ENDER.lock().ok()?.insert(stand.id(), uuid);
     let places = (0..ENDER_SLOTS).map(|slot| MenuSlotPlace::EntityItems { entity: stand, slot }).collect();
-    if !staged || player.back_mod_menu_slots(host, window, places).is_err() {
+    if !staged || !back(host, uuid, window, places) {
         // Nothing was taken from the ender chest: the stand-in goes without writing back.
         STAND_ENDER.lock().ok().map(|mut e| e.remove(&stand.id()));
         host.close_menu(uuid);

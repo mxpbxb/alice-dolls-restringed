@@ -24,6 +24,7 @@ mod joon_play;
 mod joon_ui;
 #[allow(dead_code)]
 mod value;
+mod throw;
 mod satori;
 mod satori_ui;
 mod horizonmatica;
@@ -6426,6 +6427,7 @@ impl Hooks for Mod {
 
     /// The keep-or-void switch in a Diamond or Netherite Horai's inventory screen.
     fn menu_clicked(&self, host: &mut dyn ServerHost, event: &mut MenuClickedEvent) {
+        throw::clicked(host, event);
         if ALICE_OPEN.lock().ok().is_some_and(|a| a.get(&event.uuid).is_some_and(|p| p.window == event.window)) {
             self.alice_clicked(host, event.uuid, event.slot);
             return;
@@ -6567,6 +6569,7 @@ impl Hooks for Mod {
     }
 
     fn menu_closed(&self, host: &mut dyn ServerHost, event: &mut MenuClosedEvent) {
+        throw::closed(event.uuid, event.window);
         panel::closed(event.uuid, event.window);
         filter::closed(event.uuid, event.window);
         if let Ok(mut a) = ALICE_OPEN.lock()
