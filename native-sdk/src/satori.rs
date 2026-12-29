@@ -56,6 +56,9 @@ struct State {
     open: HashSet<u128>,
     /// When each player was last told about a block they punched.
     answered: HashMap<u128, Instant>,
+    /// Punched blocks CoreProtect Horizon was asked about: who asked, the tag, what Satori herself
+    /// knows, and the tick to say that if no answer took the tag.
+    looks: Vec<(u128, String, Vec<String>, u64)>,
     /// Who placed each block (by dimension and position), and when (Unix seconds).
     placed: HashMap<(String, [i32; 3]), (String, u64)>,
     /// Who last opened each container, and who last took something out of it.
@@ -95,7 +98,7 @@ fn with_her(player: u128) -> bool {
 }
 
 fn on_back(player: u128) -> bool {
-    worn::wears(player, goals::SATORI)
+    worn::wears(player, goals::SATORI) || crate::summons::sight(player)
 }
 
 // ---- From the hooks and packets ----
@@ -382,6 +385,7 @@ fn step(host: &mut dyn ServerHost, job: &mut Job) -> Step {
 }
 
 pub(crate) fn server_tick(host: &mut dyn ServerHost) {
+    answer_looks(host);
     let (acts, asked, opened, mut jobs) = {
         let mut st = state();
         st.ticks += 1;
@@ -535,8 +539,33 @@ pub(crate) fn container_closed(host: &mut dyn ServerHost, player: u128, name: &s
     }
 }
 
-/// A block punched: if they crouch with her on their head, what she knows of it. True when she
-/// answered (the punch goes no further).
+/// CoreProtect Horizon takes this tag, with the block after it (`x.y.z`), off a player and tells them
+/// all it has logged there, as far back as its log goes.
+const LOOK_TAG: &str = "coreprotect_horizon.look.";
+/// Ticks it has to take the tag before Satori says what she knows herself.
+const LOOK_WAIT: u64 = 3;
+
+fn answer_looks(host: &mut dyn ServerHost) {
+    let due: Vec<(u128, String, Vec<String>, u64)> = {
+        let mut st = state();
+        let now = st.ticks;
+        let (due, wait) = std::mem::take(&mut st.looks).into_iter().partition(|l| l.3 <= now);
+        st.looks = wait;
+        due
+    };
+    for (player, tag, lines, _) in due {
+        let Some(p) = host.player(player) else { continue };
+        if p.entity().tags(host).unwrap_or_default().contains(&tag) {
+            let _ = p.entity().remove_tag(host, &tag);
+            for l in lines {
+                tell(host, player, &l);
+            }
+        }
+    }
+}
+
+/// A block punched: if they crouch with her on their head or back, what CoreProtect Horizon has of it,
+/// or without that what she knows herself. True when she answered (the punch goes no further).
 pub(crate) fn punched(host: &mut dyn ServerHost, player: u128, dim: &str, pos: [i32; 3], block: &str) -> bool {
     if !with_her(player) {
         return false;
@@ -563,8 +592,12 @@ pub(crate) fn punched(host: &mut dyn ServerHost, player: u128, dim: &str, pos: [
         }
         lines
     };
-    for l in lines {
-        tell(host, player, &l);
+    let tag = format!("{LOOK_TAG}{}.{}.{}", pos[0], pos[1], pos[2]);
+    if let Some(p) = host.player(player) {
+        let _ = p.entity().add_tag(host, &tag);
+        let mut st = state();
+        let at = st.ticks + LOOK_WAIT;
+        st.looks.push((player, tag, lines, at));
     }
     true
 }

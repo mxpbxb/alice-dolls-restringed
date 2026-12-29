@@ -128,7 +128,7 @@ fn now() -> Vec<Memo> {
     let seen = SEEN.lock().map(|s| s.clone()).unwrap_or_default();
     let mut memos: Vec<Memo> = known
         .into_iter()
-        .filter(|(id, ..)| !tend::is_phantom(*id))
+        .filter(|(id, ..)| !tend::is_phantom(*id) && !crate::summons::is(*id))
         .filter_map(|(id, owner, kind, nickname, tag)| {
             let tag = tags.get(&id).copied().unwrap_or(tag);
             let s = seen.get(&id)?;

@@ -342,7 +342,38 @@ pub fn level_boost(level: u32) -> f64 {
 }
 
 pub fn attack(id: u32, base: f32) -> f32 {
-    if base <= 0.0 { base } else { levelled_attack(base, level_of(id)) }
+    if base <= 0.0 { base } else { levelled_attack(base, level_of(id)) * owner_harm(id) }
+}
+
+/// How much harder each owner's dolls hit now (Alice's Grimoire in hand, `summons`).
+static OWNER_HARM: LazyLock<Mutex<HashMap<u128, f32>>> = LazyLock::new(Default::default);
+
+pub fn set_owner_harm(by: HashMap<u128, f32>) {
+    if let Ok(mut h) = OWNER_HARM.lock() {
+        *h = by;
+    }
+}
+
+fn owner_harm(id: u32) -> f32 {
+    let Some(owner) = state(id).map(|s| s.owner) else { return 1.0 };
+    OWNER_HARM.lock().ok().and_then(|h| h.get(&owner).copied()).unwrap_or(1.0)
+}
+
+/// The phantom dolls Alice's Grimoire has out (`summons`).
+static SUMMONED: LazyLock<Mutex<HashSet<u32>>> = LazyLock::new(Default::default);
+
+pub fn set_summoned(id: u32, on: bool) {
+    if let Ok(mut s) = SUMMONED.lock() {
+        if on {
+            s.insert(id);
+        } else {
+            s.remove(&id);
+        }
+    }
+}
+
+pub fn summoned(id: u32) -> bool {
+    SUMMONED.lock().is_ok_and(|s| s.contains(&id))
 }
 
 pub fn boost(id: u32) -> f64 {
@@ -1082,11 +1113,29 @@ pub const LIGHT_THRESHOLD: i32 = 5;
 
 // ---- Marisa and Reimu: EntityDollAIAttackWithBullet and EntityDollAIAttackWithAmulet ----
 
-/// Marisa's beam, or Reimu's amulets.
+/// Marisa's beam, Reimu's amulets, or a phantom Satori's few faint stars.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shot {
     Beam,
     Amulet,
+    Star,
+}
+
+/// A phantom Satori's stars: how many a volley, ticks between volleys, and what each does.
+pub const FAINT_STARS: i32 = 3;
+pub const FAINT_EVERY: i32 = 80;
+pub const FAINT_DAMAGE: f32 = 1.0;
+/// A phantom Aya's gust: how far, ticks between gusts, its harm, and how hard it throws.
+pub const GUST_REACH: f64 = 6.0;
+pub const GUST_EVERY: i32 = 60;
+pub const GUST_DAMAGE: f32 = 5.0;
+pub const GUST_THROW: f64 = 1.3;
+
+/// Whether a gust from `me` toward `ahead` (x, z; one long) reaches `at`: a cone 45 degrees to a side.
+pub fn gust_catches(me: [f64; 3], ahead: [f64; 2], at: [f64; 3]) -> bool {
+    let (x, z) = (at[0] - me[0], at[2] - me[2]);
+    let far = (x * x + z * z).sqrt();
+    far <= GUST_REACH && (at[1] - me[1]).abs() <= 3.0 && (far < 0.5 || (x * ahead[0] + z * ahead[1]) / far >= 0.7)
 }
 
 /// Marisa's beam: a hit every half second (as often as a mob can be hurt) for three times her stars'
@@ -1156,6 +1205,7 @@ impl Shot {
         match self {
             Shot::Beam => (0.0, BEAM_DAMAGE, [1.0, 0.9, 0.3], "end_rod"),
             Shot::Amulet => (0.7, 24.0, [0.9, 0.1, 0.15], "crit"),
+            Shot::Star => (0.6, FAINT_DAMAGE, [1.0, 0.55, 0.8], "end_rod"),
         }
     }
 }

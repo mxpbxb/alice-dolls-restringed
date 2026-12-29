@@ -454,7 +454,7 @@ pub(crate) fn is_guignol(id: u32) -> bool {
 }
 
 pub(crate) fn is_clone(id: u32) -> bool {
-    CLONES.lock().is_ok_and(|c| c.contains_key(&id))
+    CLONES.lock().is_ok_and(|c| c.contains_key(&id)) || crate::summons::is(id)
 }
 
 pub(crate) fn clone_gone(id: u32) {
@@ -1870,7 +1870,7 @@ fn every_doll() -> Vec<u32> {
     let phantoms: HashSet<u32> = PHANTOM_IDS.lock().map(|p| p.keys().copied().collect()).unwrap_or_default();
     let Ok(known) = crate::KNOWN.lock() else { return Vec::new() };
     let mut ids: Vec<(u128, &str, u32)> =
-        known.iter().filter(|(id, _)| !phantoms.contains(id)).map(|(&id, k)| (k.owner, k.doll.name, id)).collect();
+        known.iter().filter(|(id, _)| !phantoms.contains(id) && !crate::summons::is(**id)).map(|(&id, k)| (k.owner, k.doll.name, id)).collect();
     ids.sort_unstable();
     ids.into_iter().map(|(_, _, id)| id).collect()
 }

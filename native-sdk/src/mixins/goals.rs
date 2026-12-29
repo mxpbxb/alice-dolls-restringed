@@ -439,6 +439,7 @@ fn tick_doll(m: &mut Mob, w: &MobWorld) {
     }
     let tier = horai_tier(m);
     let kind = job_kind(m).unwrap_or(kind);
+    let satori = acting_name(m) == Some(SATORI);
     let ai = &mut m.ai;
     ai.goals.clear();
     ai.targets.clear();
@@ -489,6 +490,7 @@ fn tick_doll(m: &mut Mob, w: &MobWorld) {
         }
         Kind::Aya => {
             ai.goals.add(1, AyaShot::default());
+            ai.goals.add(1, Gust::default());
         }
         Kind::Goliath => {
             ai.goals.add(1, GoliathAttack::default());
@@ -507,7 +509,12 @@ fn tick_doll(m: &mut Mob, w: &MobWorld) {
             ai.goals.add(-10, Mission);
         }
         // Yukari follows her owner (her one mode) as their portable gap, and leaves mobs alone.
-        Kind::Yukari => {}
+        // Satori does too, but for a phantom one from Alice's Grimoire.
+        Kind::Yukari => {
+            if satori {
+                ai.goals.add(1, Danmaku::new(Shot::Star));
+            }
+        }
         // Patchouli snipes: one slow, heavy orb at a time, from far off.
         Kind::Patchouli => {
             ai.goals.add(1, Snipe::default());
@@ -2207,6 +2214,7 @@ impl Danmaku {
         match self.shot {
             Shot::Beam => on_patrol(m) || in_mode(m, FOLLOW) || in_mode(m, RIDE),
             Shot::Amulet => state(m.id).is_some_and(|s| s.enabled && s.mode != SECRET && s.mode != SECRET_ALL),
+            Shot::Star => summoned(m.id) && state(m.id).is_some_and(|s| s.enabled),
         }
     }
     /// Holds the beam on the target, and hurts it every `BEAM_EVERY` ticks.
@@ -2261,6 +2269,18 @@ impl Danmaku {
                 }
                 cx.events.push(MobEvent::Sound("entity.arrow.shoot", muzzle, 1.0, 0.8));
             }
+            // One after another, or only the first would hurt.
+            Shot::Star => {
+                for i in 0..FAINT_STARS {
+                    let c = f64::from(i - FAINT_STARS / 2) * 0.5;
+                    self.bullets.push(Bullet {
+                        at: [muzzle[0] + side[0] * c, muzzle[1], muzzle[2] + side[2] * c],
+                        target,
+                        age: -(i * 11),
+                    });
+                }
+                cx.events.push(MobEvent::Sound("entity.evoker.cast_spell", muzzle, 0.5, 1.6));
+            }
         }
         m.swing();
         mark_swing(m.id);
@@ -2309,6 +2329,7 @@ impl Danmaku {
             let kind = match self.shot {
                 Shot::Beam => 0,
                 Shot::Amulet => 1,
+                Shot::Star => 3,
             };
             if drawn.is_empty() {
                 f.remove(&m.id);
@@ -2404,7 +2425,7 @@ impl Goal for Danmaku {
                     set_beam(m.id, None);
                 }
             }
-            Shot::Amulet => {
+            Shot::Amulet | Shot::Star => {
                 if self.counter % 20 == 0 {
                     if !sees && (in_mode(m, PATROL) || in_mode(m, FOLLOW)) {
                         m.nav_move_to_entity(cx.w, at, 0, 1.0);
@@ -2414,7 +2435,7 @@ impl Goal for Danmaku {
                 }
                 if self.counter <= 0 {
                     if sees {
-                        self.counter = 80;
+                        self.counter = if self.shot == Shot::Star { FAINT_EVERY } else { 80 };
                         self.fire(m, cx, id, aim);
                     } else {
                         self.counter = 20;
@@ -2942,6 +2963,11 @@ impl Goal for AyaShot {
         true
     }
     fn tick(&mut self, m: &mut Mob, cx: &mut Cx) {
+        // A phantom has her fan instead of her camera (`Gust`).
+        if summoned(m.id) {
+            SNAPPED.lock().ok().map(|mut s| s.remove(&m.id));
+            return;
+        }
         let hurt = m.health < self.health;
         self.health = m.health;
         self.counter += 1;
@@ -2977,6 +3003,110 @@ impl Goal for AyaShot {
     }
     fn name(&self) -> &'static str {
         "AyaShot"
+    }
+}
+
+/// A phantom Aya's fan: she flies up to an enemy near her owner and sweeps a gust at it, which hurts
+/// and throws back every enemy in front of her.
+#[derive(Clone, Debug, Default)]
+struct Gust {
+    target: Option<u32>,
+    last_scan: i64,
+    counter: i32,
+    lost: i32,
+}
+
+impl Gust {
+    fn blow(m: &mut Mob, cx: &mut Cx, target: u32, at: [f64; 3]) {
+        let me = here(m);
+        let (dx, dz) = (at[0] - me[0], at[2] - me[2]);
+        let across = (dx * dx + dz * dz).sqrt().max(0.01);
+        let ahead = [dx / across, dz / across];
+        m.swing();
+        mark_swing(m.id);
+        let mut caught: Vec<(u32, [f64; 3])> = Vec::new();
+        for s in cx.w.others.iter() {
+            if s.id != m.id
+                && s.alive
+                && !is_doll(s.id)
+                && gust_catches(me, ahead, pos(s))
+                && (s.id == target || Danmaku::wanted(m, cx, s))
+            {
+                caught.push((s.id, pos(s)));
+            }
+        }
+        for (id, p) in caught {
+            cx.events.push(MobEvent::AttackMob { target: id, amount: attack(m.id, GUST_DAMAGE), source: Damage::player(me) });
+            let (x, z) = (p[0] - me[0], p[2] - me[2]);
+            let far = (x * x + z * z).sqrt().max(0.01);
+            cx.events.push(MobEvent::Push { target: Who::Mob(id), velocity: [x / far * GUST_THROW, 0.4, z / far * GUST_THROW] });
+        }
+        worked(m.id);
+        let y = me[1] + m.kind.eye_height * 0.6;
+        for i in 1..=5 {
+            for side in [-0.35, 0.0, 0.35] {
+                let d = f64::from(i);
+                let way = [ahead[0] - ahead[1] * side, ahead[1] + ahead[0] * side];
+                let at = [me[0] + way[0] * d, y, me[2] + way[1] * d];
+                cx.events.push(MobEvent::ParticleAt { kind: "cloud", at, velocity: [way[0] * 0.25, 0.02, way[1] * 0.25] });
+            }
+        }
+        cx.events.push(MobEvent::Sound("entity.breeze.wind_burst", me, 0.8, 1.2));
+    }
+}
+
+impl Goal for Gust {
+    fn flags(&self) -> u8 {
+        goals::MOVE | goals::LOOK
+    }
+    fn can_use(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
+        if !summoned(m.id) || cx.w.game_time - self.last_scan < 10 {
+            return false;
+        }
+        self.last_scan = cx.w.game_time;
+        self.target = nearest(m, cx, |s| after_owner(m, cx, s)).or_else(|| nearest(m, cx, |s| Danmaku::wanted(m, cx, s)));
+        self.target.is_some()
+    }
+    fn can_continue(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
+        summoned(m.id) && self.lost < LOST_AFTER && self.target.and_then(|id| cx.w.seen(id)).is_some_and(|s| s.alive)
+    }
+    fn start(&mut self, _: &mut Mob, _: &mut Cx) {
+        self.lost = 0;
+    }
+    fn stop(&mut self, m: &mut Mob, _: &mut Cx) {
+        self.target = None;
+        m.nav_stop();
+    }
+    fn every_tick(&self) -> bool {
+        true
+    }
+    fn tick(&mut self, m: &mut Mob, cx: &mut Cx) {
+        let Some(id) = self.target else { return };
+        let Some((at, eye)) = cx.w.seen(id).map(|s| (pos(s), s.eye_y)) else { return };
+        let sees = m.sees(cx.w, Who::Mob(id));
+        self.lost = if sees { 0 } else { self.lost + 1 };
+        if sees {
+            m.look_at([at[0], eye, at[2]]);
+        }
+        self.counter -= 1;
+        let close = distance_sqr(m, at) <= (GUST_REACH - 1.5).powi(2);
+        if self.counter <= 0 && sees && close {
+            self.counter = GUST_EVERY;
+            Self::blow(m, cx, id, at);
+        }
+        if cx.w.game_time % 10 == 0 {
+            if close && sees {
+                m.nav_stop();
+            } else {
+                m.nav_move_to_entity(cx.w, at, 0, 1.0);
+            }
+        }
+    }
+    fn box_clone(&self) -> Box<dyn Goal> {
+        Box::new(self.clone())
+    }
+    fn name(&self) -> &'static str {
+        "Gust"
     }
 }
 

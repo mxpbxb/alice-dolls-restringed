@@ -27,6 +27,8 @@ pub const BIG_CLICK: &str = "alice_dolls_native:big_click";
 
 /// To every client: who wears which dolls on their back.
 pub const WORN: &str = "alice_dolls_native:worn";
+/// To a player: whether a phantom Satori lends them her sight (one byte).
+pub const SIGHT: &str = "alice_dolls_native:sight";
 /// From a client: the key that opens the storage doll on its player's back.
 pub const OPEN_BACK: &str = "alice_dolls_native:open_back";
 pub const TEND: &str = "alice_dolls_native:wa";

@@ -50,6 +50,7 @@ mod tend_ui;
 mod tlm_shanghai;
 mod tlm_goliath;
 mod caster_enchants;
+mod summons;
 pub mod stacks;
 pub mod goals;
 
@@ -583,6 +584,8 @@ struct DollData {
     guignol: bool,
     /// A phantom clone's original, by its own id (`tag`); 0 for every other doll.
     copy_of: u64,
+    /// Called by Alice's Grimoire (`summons`): never loaded again.
+    summoned: bool,
 }
 
 impl Default for DollData {
@@ -617,6 +620,7 @@ impl Default for DollData {
             hostile: false,
             guignol: false,
             copy_of: 0,
+            summoned: false,
         }
     }
 }
@@ -692,6 +696,9 @@ fn encode(data: &DollData) -> Result<Compound, AttachmentError> {
     }
     if data.phantom {
         tag.insert("phantom".into(), Tag::Int(1));
+    }
+    if data.summoned {
+        tag.insert("summoned".into(), Tag::Int(1));
     }
     if data.hostile {
         tag.insert("hostile".into(), Tag::Int(1));
@@ -794,6 +801,7 @@ fn decode(tag: &Compound) -> Result<DollData, AttachmentError> {
         hostile: matches!(tag.get(&"hostile".into()), Some(Tag::Int(1))),
         guignol: matches!(tag.get(&"guignol".into()), Some(Tag::Int(1))),
         copy_of: long("copy_of").unwrap_or(0),
+        summoned: matches!(tag.get(&"summoned".into()), Some(Tag::Int(1))),
     };
     fit_baubles(&mut data);
     Ok(data)
@@ -3032,7 +3040,7 @@ fn active_like(owner: u128, name: &str) -> usize {
 fn owned_dolls(owner: u128) -> Vec<u32> {
     let mut ids: Vec<u32> = KNOWN
         .lock()
-        .map(|k| k.iter().filter(|(_, k)| k.owner == owner).map(|(id, _)| *id).collect())
+        .map(|k| k.iter().filter(|(id, k)| k.owner == owner && !summons::is(**id)).map(|(id, _)| *id).collect())
         .unwrap_or_default();
     ids.sort_unstable();
     ids
@@ -5603,6 +5611,7 @@ fn receive_doll_packet(channel: &str, data: &[u8]) {
                 *c = menu;
             }
         }
+        net::SIGHT => summons::client_told(data.first() == Some(&1)),
         net::WORN => {
             if let Some(worn) = net::decode_worn(data)
                 && let Ok(mut c) = CLIENT_WORN.lock()
@@ -5944,6 +5953,7 @@ impl Hooks for Mod {
             payloads.play_to_client(mod_api::PayloadId(channel.into()), Some(std::sync::Arc::new(DollPacket(channel))));
         }
         // What is worn on the back: optional both ways, so a client without it still joins.
+        payloads.optional().play_to_client(mod_api::PayloadId(net::SIGHT.into()), Some(std::sync::Arc::new(DollPacket(net::SIGHT))));
         payloads.optional().play_to_client(mod_api::PayloadId(net::WORN.into()), Some(std::sync::Arc::new(DollPacket(net::WORN))));
         payloads.optional().play_to_server(mod_api::PayloadId(net::OPEN_BACK.into()), std::sync::Arc::new(DollPacket(net::OPEN_BACK)));
         // Joon's screens: optional, so a client without it still joins.
@@ -6483,6 +6493,7 @@ impl Hooks for Mod {
     fn player_logged_out(&self, host: &mut dyn ServerHost, event: &mut mod_api::PlayerLoggedOutEvent<'_>) {
         tend_lance::stand(host, event.player);
         possess::end(host, event.player, "Stepped out of Nitori");
+        summons::left(host, event.player);
     }
 
     /// The Remote Controller used on nothing: her owner's nearest Nitori with a Receiver answers.
@@ -6626,6 +6637,7 @@ impl Hooks for Mod {
 
     fn server_stopping(&self, host: &mut dyn ServerHost, _event: &mut mod_api::ServerStoppingEvent) {
         satori::server_stopping(host);
+        summons::stopping(host);
         memory::stopping();
     }
 
@@ -6635,6 +6647,7 @@ impl Hooks for Mod {
 
     fn client_player_logging_out(&self, _host: &mut dyn ClientHost, _event: &mut mod_api::ClientPlayerLoggingOutEvent) {
         tend_ui::untick_all();
+        summons::client_told(false);
     }
 
     /// The dolls ticked in a panel are outlined on the screen of whoever ticked them.
@@ -6731,6 +6744,10 @@ impl Hooks for Mod {
             && tend_lance::in_stance(player.uuid)
         {
             tend_lance::swung(host, player.uuid);
+            return Flow::Cancel;
+        }
+        // A phantom from the grimoire takes nothing from her owner's hand.
+        if event.kind == KIND && summons::is(id) && host.acting_player().is_some_and(|p| known(id).is_some_and(|k| k.owner == p.uuid)) {
             return Flow::Cancel;
         }
         // Ooedo, punched with an empty hand: it doesn't take the blow, it goes off, knocked flying
@@ -6836,6 +6853,7 @@ impl Hooks for Mod {
             }
         }
         satori::server_tick(host);
+        summons::server_tick(host);
         remote::server_tick(host);
         possess::server_tick(host);
         let players = host.server_players();
@@ -7059,7 +7077,7 @@ impl Hooks for Mod {
         if event.loaded_from_disk
             && event.kind == KIND
             && DOLL.has(host, Holder::Entity(event.entity)).unwrap_or(false)
-            && DOLL.get(host, Holder::Entity(event.entity)).is_ok_and(|d| d.phantom && d.copy_of == 0)
+            && DOLL.get(host, Holder::Entity(event.entity)).is_ok_and(|d| d.summoned || (d.phantom && d.copy_of == 0))
         {
             return Flow::Cancel;
         }
@@ -7441,6 +7459,17 @@ impl Hooks for Mod {
             }
             return;
         }
+        if data.summoned {
+            if summons::is(id) {
+                summons::ticked(id);
+            } else {
+                forget(id);
+                if let Some(e) = host.entity(id) {
+                    e.remove(host, mod_api::RemovalReason::Discarded);
+                }
+                return;
+            }
+        }
         if data.phantom && memory::take_cleared(data.tag) {
             forget(id);
             if let Some(e) = host.entity(id) {
@@ -7659,7 +7688,7 @@ impl Hooks for Mod {
                 let _ = DOLL.set(host, holder, data.clone());
             }
             self.anchor_work(host, id, &mut data);
-            if absorb_xp(host, id, &mut data) {
+            if !data.summoned && absorb_xp(host, id, &mut data) {
                 let _ = DOLL.set(host, holder, data.clone());
             }
         }
@@ -7697,7 +7726,7 @@ impl Hooks for Mod {
         if no_collect {
             goals::set_item_target(id, None);
         }
-        if !yukari && !no_collect && data.enabled && matches!(goals::base_mode(data.mode), goals::PATROL | goals::FOLLOW | goals::SECRET | goals::SECRET_ALL | goals::GIGA | goals::BLOOM) {
+        if !yukari && !no_collect && !data.summoned && data.enabled && matches!(goals::base_mode(data.mode), goals::PATROL | goals::FOLLOW | goals::SECRET | goals::SECRET_ALL | goals::GIGA | goals::BLOOM) {
             // Russia and Moscow: round the doll they follow too, when it is here.
             let around = if moscow || russia {
                 UUIDS
@@ -7822,6 +7851,7 @@ impl Hooks for Mod {
         // A phantom clone strikes half as hard as her doll.
         if let Ok(by) = u32::try_from(event.source.causing)
             && tend::is_clone(by)
+            && !summons::is(by)
         {
             let d = event.container.new_damage();
             event.container.set_new_damage(d * tend::CLONE_HARM);
@@ -8107,6 +8137,7 @@ impl Hooks for Mod {
             return Flow::Cancel;
         }
         if event.kind == KIND && tend::is_clone(id) {
+            summons::gone(id);
             tend::clone_gone(id);
             forget(id);
             return Flow::Continue;
@@ -8642,6 +8673,7 @@ mod tests {
             giga: Some([-10, 63, 200]),
             tag: 77,
             copy_of: 78,
+            summoned: true,
             standby_at: Some([4, 70, -9]),
             standby_in: Some("minecraft:the_nether".to_owned()),
             energy: 31_500,

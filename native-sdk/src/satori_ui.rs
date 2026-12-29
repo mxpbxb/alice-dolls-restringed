@@ -391,10 +391,12 @@ const SEE: f64 = 32.0;
 /// Whether the local player wears a Satori Doll on their back, by name in what they were told.
 fn wearing(host: &dyn ClientHost) -> Option<(u32, [f64; 3])> {
     let me = host.local_player()?;
-    let name = me.name(host)?;
-    let worn = crate::CLIENT_WORN.lock().ok()?.get(&name).cloned()?;
-    if !worn.iter().flatten().any(|d| d.name == crate::goals::SATORI) {
-        return None;
+    if !crate::summons::client_sight() {
+        let name = me.name(host)?;
+        let worn = crate::CLIENT_WORN.lock().ok()?.get(&name).cloned()?;
+        if !worn.iter().flatten().any(|d| d.name == crate::goals::SATORI) {
+            return None;
+        }
     }
     let e = me.entity();
     Some((e.id(), e.position(host)?))
