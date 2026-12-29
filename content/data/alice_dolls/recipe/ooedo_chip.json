@@ -1,6 +1,6 @@
 {
   "type": "minecraft:crafting_shapeless",
   "category": "misc",
-  "ingredients": ["minecraft:tnt", "minecraft:green_dye", "minecraft:redstone", "minecraft:iron_ingot"],
+  "ingredients": ["minecraft:tnt", "minecraft:green_dye", "minecraft:redstone", "minecraft:diamond"],
   "result": { "id": "alice_dolls:ooedo_chip" }
 }
