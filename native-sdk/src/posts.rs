@@ -92,7 +92,11 @@ pub(crate) fn post_of(host: &dyn ServerHost, id: u32, data: &DollData) -> Option
     let dimension = entity.level(host)?.dimension_id().to_owned();
     let here = block_under(entity.position(host)?);
     match goals::base_mode(data.mode) {
-        goals::PATROL => Some(Post { dimension, at: here, patrol: true, anchor: data.anchor }),
+        goals::PATROL => {
+            // An Anchor Chip's spot, not where she had got to.
+            let at = data.chip_at.as_ref().filter(|(_, d)| *d == dimension).map_or(here, |(p, _)| *p);
+            Some(Post { dimension, at, patrol: true, anchor: data.anchor })
+        },
         goals::STANDBY => {
             let at = match (data.standby_at, data.standby_in.as_deref()) {
                 (Some(block), Some(d)) if d == dimension => block,

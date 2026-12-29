@@ -163,6 +163,10 @@ and void filter, and Joon's trades. The mode buttons there put her down in front
 sending Joon to someone puts her down, sends her off, and has her follow you once her visit is over.
 Yukari's gaps and Satori's search still need her out, or on your back. The chip has no recipe yet.
 
+An **Anchor Chip** goes in Nitori. With it in, wherever she is put on patrol is her anchor, with no anchor block:
+she builds from there, comes back to it, takes blocks out of a chest right beside or above that spot, and charges
+on a Doll Charger there. Another mode, then patrol again, moves it. It has no recipe yet either.
+
 The last row of a doll's menu is nine chip slots for extension parts. For now they
 are mostly Nitori's, from Kappa Tech (0.12.0 or later): a **Remote Receiver**, so her owner can drive her with a
 Remote Controller, and a **Camera Extension**, so they see through her eyes (the camera key turns it to

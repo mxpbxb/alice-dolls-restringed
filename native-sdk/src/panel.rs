@@ -189,6 +189,10 @@ fn buttons(host: &dyn ServerHost, id: u32, data: &DollData) -> Vec<Option<ItemSt
     }
     let nearest = where_is(host, id).and_then(|(dim, at)| crate::nearest_anchor(&dim, data.owner, at));
     let anchor = match (data.anchor, nearest) {
+        _ if crate::has_anchor_chip(data) => match &data.chip_at {
+            Some((at, _)) => format!("Anchor Chip: she keeps to {}", place(*at)),
+            None => "Anchor Chip: put her on patrol, and there is her anchor".to_owned(),
+        },
         (Some(now), Some(near)) if now == near => format!("Anchored at {}", place(now)),
         (_, Some(near)) => format!("Anchor: click to anchor her at {}", place(near)),
         (Some(now), None) => format!("Anchored at {}; no anchor of yours in range now", place(now)),
@@ -335,6 +339,10 @@ impl Mod {
                 }
                 crate::say(host, id, &data, 1, crate::mode_name(data.mode));
                 crate::click(host, id);
+            }
+            ANCHOR if crate::has_anchor_chip(&data) => {
+                host.action_bar(player, Text::literal(format!("{name} : my Anchor Chip keeps me where I'm put on patrol")));
+                return;
             }
             ANCHOR => match where_is(host, id).and_then(|(dim, at)| crate::nearest_anchor(&dim, data.owner, at)) {
                 Some(at) => {

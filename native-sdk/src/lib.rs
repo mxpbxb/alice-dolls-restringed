@@ -106,6 +106,25 @@ pub(crate) const STACK_CHIPS: usize = 2;
 pub(crate) const FIRE_CHIP: &str = "alice_dolls:fire_chip";
 /// The Shulk Chip, for any doll: her menu opens from her item, in any slot.
 pub(crate) const SHULK_CHIP: &str = "alice_dolls:shulk_chip";
+/// The Anchor Chip, for Nitori: wherever she is put on patrol is her anchor, with no anchor block.
+pub(crate) const ANCHOR_CHIP: &str = "alice_dolls:anchor_chip";
+
+fn has_anchor_chip(data: &DollData) -> bool {
+    data.extensions.iter().flatten().any(|s| s.item == ANCHOR_CHIP)
+}
+
+/// The spot an Anchor Chip keeps a doll to, now that she is at `at` in `dimension`: where she went
+/// on patrol, for as long as she is; a new one in another dimension, or too far off to walk back.
+fn chip_spot(data: &DollData, dimension: &str, at: [f64; 3]) -> Option<([i32; 3], String)> {
+    if !has_anchor_chip(data) || goals::base_mode(data.mode) != goals::PATROL {
+        return None;
+    }
+    let near = |p: &[i32; 3]| (0..3).map(|i| (f64::from(p[i]) - at[i]).powi(2)).sum::<f64>() <= ANCHOR_RANGE * ANCHOR_RANGE;
+    match &data.chip_at {
+        Some((p, d)) if d == dimension && near(p) => data.chip_at.clone(),
+        _ => Some((at.map(|v| v.floor() as i32), dimension.to_owned())),
+    }
+}
 const FIRE_BAUBLE: &str = "alice_dolls:fire_protect_bauble";
 
 fn chip_stack(data: &DollData) -> u32 {
@@ -576,6 +595,8 @@ struct DollData {
     standby_at: Option<[i32; 3]>,
     /// The dimension that block is in.
     standby_in: Option<String>,
+    /// Where her Anchor Chip keeps her while she is on patrol, and in which dimension.
+    chip_at: Option<([i32; 3], String)>,
     /// Nitori's power, in FE.
     energy: u32,
     /// The name its owner gave it with a name tag, shown after its title ("" for none): only the
@@ -616,6 +637,7 @@ impl Default for DollData {
             trades: Vec::new(),
             standby_at: None,
             standby_in: None,
+            chip_at: None,
             energy: 0,
             nickname: String::new(),
             phantom: false,
@@ -689,6 +711,10 @@ fn encode(data: &DollData) -> Result<Compound, AttachmentError> {
     }
     if let Some(d) = &data.standby_in {
         tag.insert("standby_in".into(), Tag::String(d.as_str().into()));
+    }
+    if let Some((at, d)) = &data.chip_at {
+        tag.insert("chip_at".into(), Tag::IntArray(at.to_vec()));
+        tag.insert("chip_in".into(), Tag::String(d.as_str().into()));
     }
     if !data.nickname.is_empty() {
         tag.insert("nickname".into(), Tag::String(data.nickname.as_str().into()));
@@ -789,6 +815,10 @@ fn decode(tag: &Compound) -> Result<DollData, AttachmentError> {
         },
         standby_in: match tag.get(&"standby_in".into()) {
             Some(Tag::String(s)) => s.to_string().ok(),
+            _ => None,
+        },
+        chip_at: match (tag.get(&"chip_at".into()), tag.get(&"chip_in".into())) {
+            (Some(Tag::IntArray(v)), Some(Tag::String(d))) if v.len() == 3 => d.to_string().ok().map(|d| ([v[0], v[1], v[2]], d)),
             _ => None,
         },
         energy: match tag.get(&"energy".into()) {
@@ -3760,6 +3790,17 @@ impl Mod {
         }
         // A lever or any redstone signal on it switches it off.
         let anchor = anchor.filter(|&p| level.best_neighbor_signal(host, p).is_some_and(|signal| signal == 0) && d2(p) <= ANCHOR_RANGE * ANCHOR_RANGE);
+        // Her Anchor Chip's spot goes before any anchor.
+        let spot = chip_spot(data, &dimension, at);
+        if spot != data.chip_at {
+            if let Some((p, _)) = &spot {
+                say(host, id, data, 1, &format!("Anchored here, at {} {} {}", p[0], p[1], p[2]));
+            }
+            data.chip_at = spot;
+            let _ = DOLL.set(host, Holder::Entity(id), data.clone());
+        }
+        let chipped = data.chip_at.as_ref().map(|(p, _)| *p);
+        let anchor = chipped.or(anchor);
         let patrol = data.enabled && goals::base_mode(data.mode) == goals::PATROL;
         let nitori = doll_of(host, id).is_some_and(|d| d.name == goals::NITORI);
         // Nitori's home is a Doll Charger beside her anchor, where there is one: she stands on it.
@@ -4302,7 +4343,7 @@ impl Mod {
     /// another dimension) is lost: she goes back to their inventory, or with no room there comes
     /// back to them on standby. Lost again, she goes to Alice if they have her.
     fn lost_patrol(&self, host: &mut dyn ServerHost, id: u32, data: &mut DollData) -> bool {
-        if goals::base_mode(data.mode) != goals::PATROL || data.anchor.is_some() || data.phantom || tend::is_clone(id) || data.owner == 0 {
+        if goals::base_mode(data.mode) != goals::PATROL || data.anchor.is_some() || has_anchor_chip(data) || data.phantom || tend::is_clone(id) || data.owner == 0 {
             return false;
         }
         let Some(p) = host.server_players().into_iter().find(|p| p.uuid == data.owner) else { return false };
@@ -8833,6 +8874,7 @@ mod tests {
             summoned: true,
             standby_at: Some([4, 70, -9]),
             standby_in: Some("minecraft:the_nether".to_owned()),
+            chip_at: Some(([4, 71, -9], "minecraft:the_nether".to_owned())),
             energy: 31_500,
             nickname: "Little Bob".to_owned(),
             phantom: true,
@@ -8916,6 +8958,22 @@ mod tests {
         assert_eq!(mob_head("minecraft:piglin"), Some("minecraft:piglin_head"));
         assert_eq!(mob_head("minecraft:spider"), None);
         assert_eq!(mob_head("minecraft:husk"), None);
+    }
+
+    #[test]
+    fn an_anchor_chip_keeps_nitori_where_she_went_on_patrol() {
+        assert!(DOLLS.iter().all(|d| remote::fits(d.name, ANCHOR_CHIP) == (d.name == goals::NITORI)));
+        let home = "minecraft:overworld";
+        let mut data = DollData { mode: goals::PATROL, ..DollData::default() };
+        assert_eq!(chip_spot(&data, home, [0.5, 64.0, 0.5]), None);
+        data.extensions[0] = Some(ItemStack::new(ANCHOR_CHIP, 1));
+        data.chip_at = chip_spot(&data, home, [0.5, 64.0, -0.5]);
+        assert_eq!(data.chip_at, Some(([0, 64, -1], home.to_owned())));
+        // She flies off to build, and it stays.
+        assert_eq!(chip_spot(&data, home, [40.0, 90.0, 3.0]), data.chip_at);
+        assert_eq!(chip_spot(&data, "minecraft:the_nether", [9.0, 70.0, 9.0]), Some(([9, 70, 9], "minecraft:the_nether".to_owned())));
+        data.mode = goals::FOLLOW;
+        assert_eq!(chip_spot(&data, home, [40.0, 90.0, 3.0]), None);
     }
 
     #[test]
