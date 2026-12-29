@@ -2268,6 +2268,7 @@ impl Mod {
         let worn = found.iter().any(|(w, ..)| *w == Where::Back);
         if let Some(e) = host.player(p.uuid).map(|q| q.entity()) {
             let has = !found.is_empty();
+            goals::leave_alone(p.uuid, has);
             let tagged = e.tags(host).unwrap_or_default().iter().any(|t| t == WELCOME_TAG);
             if has != tagged {
                 let _ = if has { e.add_tag(host, WELCOME_TAG) } else { e.remove_tag(host, WELCOME_TAG) };

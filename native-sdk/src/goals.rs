@@ -548,9 +548,31 @@ pub fn take_struck(mount: u32) -> bool {
     STRUCK.lock().is_ok_and(|mut s| s.remove(&mount))
 }
 
+/// Players the dolls in their other mode never attack.
+static LEFT_ALONE: LazyLock<Mutex<HashSet<u128>>> = LazyLock::new(Default::default);
+
+pub fn leave_alone(player: u128, on: bool) {
+    if let Ok(mut l) = LEFT_ALONE.lock() {
+        if on {
+            l.insert(player);
+        } else {
+            l.remove(&player);
+        }
+    }
+}
+
+fn left_alone(player: u128) -> bool {
+    LEFT_ALONE.lock().is_ok_and(|l| l.contains(&player))
+}
+
+/// Whether doll `id`, in the mode she is in, never attacks `player`, whatever they did.
+pub fn leaves_alone(id: u32, player: u128) -> bool {
+    left_alone(player) && state(id).is_some_and(|s| s.strong || s.mode == SNIPE)
+}
+
 /// Whether `mount` is ridden by a player other than `owner`. A parked one is nobody's to say.
 pub fn ridden_by_other(mount: u32, owner: u128) -> bool {
-    RIDERS.lock().is_ok_and(|r| r.get(&mount).is_some_and(|rider| *rider != owner))
+    RIDERS.lock().is_ok_and(|r| r.get(&mount).is_some_and(|rider| *rider != owner && !left_alone(*rider)))
 }
 
 pub fn is_doll(id: u32) -> bool {
@@ -849,7 +871,7 @@ pub fn grudges_of(id: u32, owner: u128) -> Vec<Foe> {
         out.push(f);
     }
     out.retain(|f| match *f {
-        Foe::Player(p) => p != owner,
+        Foe::Player(p) => p != owner && !leaves_alone(id, p),
         Foe::Mob(other) => other != id && !same_owner(id, other),
     });
     out
@@ -913,6 +935,9 @@ pub fn take_player_hits() -> Vec<(u32, u128, f32)> {
 }
 
 pub fn hit_player(doll: u32, player: u128, amount: f32) {
+    if leaves_alone(doll, player) {
+        return;
+    }
     if let Ok(mut h) = PLAYER_HITS.lock() {
         h.push((doll, player, amount));
     }

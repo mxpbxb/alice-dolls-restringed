@@ -9127,6 +9127,29 @@ mod tests {
     }
 
     #[test]
+    fn dolls_in_their_other_mode_leave_some_players_alone() {
+        let (id, owner, spared, other) = (9_870_011, 1, 71 << 90, 72 << 90);
+        goals::leave_alone(spared, true);
+        for (mode, alone) in [
+            (goals::SNIPE, true),
+            (goals::STRONG_PATROL, true),
+            (goals::STRONG_RIDE, true),
+            (goals::PATROL, false),
+            (goals::RIDE, false),
+        ] {
+            goals::set_state(id, mode, true, owner);
+            goals::doll_hurt_by(id, goals::Foe::Player(spared));
+            assert_eq!(goals::leaves_alone(id, spared), alone);
+            assert_eq!(goals::grudges_of(id, owner).contains(&goals::Foe::Player(spared)), !alone);
+            assert!(!goals::leaves_alone(id, other));
+        }
+        goals::leave_alone(spared, false);
+        goals::set_state(id, goals::SNIPE, true, owner);
+        assert!(!goals::leaves_alone(id, spared));
+        goals::STATES.lock().unwrap().remove(&id);
+    }
+
+    #[test]
     fn grudges_are_kept_and_shared_with_the_owners_dolls() {
         goals::doll_hurt_by(90_001, goals::Foe::Player(7));
         goals::owner_hurt_by(8, goals::Foe::Mob(90_002));

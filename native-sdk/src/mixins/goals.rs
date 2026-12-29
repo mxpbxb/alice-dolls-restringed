@@ -783,6 +783,7 @@ fn grudge(m: &Mob) -> Vec<Foe> {
             out.push(f);
         }
     }
+    out.retain(|f| !matches!(*f, Foe::Player(p) if leaves_alone(m.id, p)));
     out
 }
 
@@ -2498,6 +2499,7 @@ impl Snipe {
                 .seen(id)
                 .filter(|s| s.alive)
                 .map(|s| (pos(s), [s.position.x, (s.position.y + s.eye_y) / 2.0, s.position.z])),
+            Mark::Player(p) if leaves_alone(m.id, p) => None,
             _ => Self::where_is(w, mark),
         }
     }
@@ -2563,7 +2565,7 @@ impl Snipe {
         if let Ok(players) = OWNERS.lock() {
             for (&p, o) in players.iter() {
                 let wanted = secret || foes.contains(&Foe::Player(p));
-                if p != owner && wanted && o.dimension == dim && !o.spectator && snipe_reach(o.position, from, range) {
+                if p != owner && wanted && !leaves_alone(m.id, p) && o.dimension == dim && !o.spectator && snipe_reach(o.position, from, range) {
                     marks.push((distance_sqr(m, o.position), Mark::Player(p)));
                 }
             }
