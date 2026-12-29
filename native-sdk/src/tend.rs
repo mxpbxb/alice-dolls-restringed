@@ -608,12 +608,14 @@ const SHOT_WAIT: u64 = 30;
 const CHARGE_TICKS: u32 = 100;
 const CHARGE_PE: f32 = HEART_MAX / 7.0 / CHARGE_TICKS as f32;
 const CHARGE_POWER: f32 = 5.0;
+const CHARGE_FULL: f32 = 1.3;
 
 static CHARGING: LazyLock<Mutex<HashMap<u128, u32>>> = LazyLock::new(Default::default);
 static RELEASED: LazyLock<Mutex<Vec<u128>>> = LazyLock::new(Default::default);
 
 fn charge_power(paid: u32) -> f32 {
-    1.0 + (CHARGE_POWER - 1.0) * paid.min(CHARGE_TICKS) as f32 / CHARGE_TICKS as f32
+    let full = if paid >= CHARGE_TICKS { CHARGE_FULL } else { 1.0 };
+    (1.0 + (CHARGE_POWER - 1.0) * paid.min(CHARGE_TICKS) as f32 / CHARGE_TICKS as f32) * full
 }
 
 pub(crate) fn charge(player: u128, data: &[u8]) {
@@ -2395,6 +2397,8 @@ struct Client {
     ticks: u64,
     hold: Option<(u64, u64)>,
     charging: bool,
+    asked: Option<bool>,
+    waiting: Option<bool>,
 }
 
 static CLIENT: LazyLock<Mutex<Client>> = LazyLock::new(Default::default);
@@ -2477,12 +2481,83 @@ fn me_wearing(host: &dyn mod_api::ClientHost) -> bool {
 const HOLD_GAP: u64 = 6;
 const HOLD_CHARGE: u64 = 6;
 
-pub(crate) fn clicked_empty(host: &dyn mod_api::ClientHost) {
-    if me_wearing(host) {
-        CLIENT.lock().ok().map(|mut c| {
-            let now = c.ticks;
-            c.hold = Some((c.hold.map_or(now, |(start, _)| start), now));
-        });
+const USED_AT_ONCE: [&str; 21] = [
+    "snowball", "egg", "blue_egg", "brown_egg", "ender_pearl", "ender_eye", "wind_charge", "splash_potion", "lingering_potion",
+    "experience_bottle", "bucket", "glass_bottle", "map", "writable_book", "written_book", "bundle", "knowledge_book", "fishing_rod",
+    "lily_pad", "frogspawn", "firework_rocket",
+];
+const USED_ENDINGS: [&str; 6] = ["_bucket", "_boat", "_raft", "_bundle", "_spawn_egg", "_on_a_stick"];
+const BUSY_MODS: [&str; 3] = ["alice_dolls", "thkaguyamod", "lunatic"];
+
+#[derive(Debug, PartialEq)]
+enum OffHand {
+    Idle,
+    Used,
+    Wait,
+}
+
+fn off_hand(id: &str, block: bool, worn: bool, ticks: i32) -> OffHand {
+    if ticks > 0 {
+        return OffHand::Wait;
+    }
+    let Some(name) = id.strip_prefix("minecraft:") else {
+        return if block { OffHand::Idle } else { OffHand::Used };
+    };
+    if USED_AT_ONCE.contains(&name) || USED_ENDINGS.iter().any(|e| name.ends_with(e)) || (worn && !block) {
+        OffHand::Used
+    } else {
+        OffHand::Idle
+    }
+}
+
+fn main_hand_busy(id: &str) -> bool {
+    id.split_once(':').is_some_and(|(m, _)| BUSY_MODS.contains(&m))
+}
+
+fn clicked(press: bool) {
+    CLIENT.lock().ok().map(|mut c| {
+        let now = c.ticks;
+        c.hold = match c.hold {
+            Some((start, _)) => Some((start, now)),
+            None if press => Some((now, now)),
+            None => None,
+        };
+    });
+}
+
+pub(crate) fn off_hand_turn(host: &dyn mod_api::ClientHost, press: bool) {
+    if !me_wearing(host) || CLIENT.lock().is_ok_and(|c| c.stance.is_some()) {
+        return;
+    }
+    if let Some(mod_api::CrosshairTarget::Entity { entity, .. }) = host.crosshair_target()
+        && crate::doll_of(host, entity.id()).is_some()
+    {
+        return;
+    }
+    let Some(me) = host.local_player() else { return };
+    let Some(living) = host.living(me.entity()) else { return };
+    if living.hand_item(host, mod_api::Hand::Main).is_some_and(|s| main_hand_busy(&s.item().id(host))) {
+        return;
+    }
+    let Some(held) = living.hand_item(host, mod_api::Hand::Off) else { return clicked(press) };
+    if me.has_item_cooldown(host, &held.item().id(host)) == Some(true) {
+        return clicked(press);
+    }
+    CLIENT.lock().ok().map(|mut c| c.asked = Some(press));
+}
+
+pub(crate) fn off_hand_item(host: &dyn mod_api::ClientHost, stack: &mod_api::ItemStack) {
+    let Some(press) = CLIENT.lock().ok().and_then(|mut c| c.asked.take()) else { return };
+    let id = stack.item().id(host);
+    let block = host.block_key(&id).is_some();
+    let resource = ItemResource::of(stack);
+    let worn = resource.equippable_slot(host).is_some();
+    match off_hand(&id, block, worn, resource.use_duration(host).unwrap_or(0)) {
+        OffHand::Idle => clicked(press),
+        OffHand::Used => {}
+        OffHand::Wait => {
+            CLIENT.lock().ok().map(|mut c| c.waiting = Some(press));
+        }
     }
 }
 
@@ -2505,6 +2580,25 @@ fn hold_step(now: u64, hold: (u64, u64), charging: bool) -> HoldStep {
 }
 
 pub(crate) fn client_tick(host: &mut dyn mod_api::ClientHost) {
+    let waiting = CLIENT.lock().ok().and_then(|mut c| {
+        c.asked = None;
+        c.waiting.take()
+    });
+    if let Some(press) = waiting
+        && let Some(living) = host.local_player().and_then(|p| host.living(p.entity()))
+        && living.used_item_hand(host).is_none()
+    {
+        clicked(press);
+    }
+    if !host.playing() {
+        let cancel = CLIENT.lock().is_ok_and(|mut c| {
+            c.hold = None;
+            std::mem::take(&mut c.charging)
+        });
+        if cancel {
+            let _ = host.send_payload_to_server(&mod_api::PayloadId(crate::net::TEND_FIRE.into()), mod_api::PayloadBytes(vec![0u8]));
+        }
+    }
     let send = {
         let Ok(mut c) = CLIENT.lock() else { return };
         c.ticks += 1;
@@ -2683,7 +2777,7 @@ pub(crate) fn draw_hud(host: &dyn mod_api::ClientHost, draw: &mut dyn mod_api::D
     let label = if dry {
         format!("Alice's heart: {pe} / {max} PE  ·  recharging to 70%")
     } else {
-        format!("Alice's heart: {pe} / {max} PE  ·  right-click empty-handed: danmaku, hold to charge")
+        format!("Alice's heart: {pe} / {max} PE  ·  right-click: danmaku, hold to charge")
     };
     draw.text(&label, [right - draw.text_width(&label), y - 32.0], 0xFF7F_D8FF, true);
     let left = right - 182.0;
@@ -2960,10 +3054,31 @@ mod tests {
     }
 
     #[test]
+    fn the_off_hand_shoots_only_when_its_item_has_no_use() {
+        assert_eq!(off_hand("minecraft:torch", true, false, 0), OffHand::Idle);
+        assert_eq!(off_hand("minecraft:totem_of_undying", false, false, 0), OffHand::Idle);
+        assert_eq!(off_hand("minecraft:carved_pumpkin", true, true, 0), OffHand::Idle);
+        assert_eq!(off_hand("kappa_tech:pipe", true, false, 0), OffHand::Idle);
+        assert_eq!(off_hand("minecraft:ender_pearl", false, false, 0), OffHand::Used);
+        assert_eq!(off_hand("minecraft:water_bucket", false, false, 0), OffHand::Used);
+        assert_eq!(off_hand("minecraft:elytra", false, true, 0), OffHand::Used);
+        assert_eq!(off_hand("other:wand", false, false, 0), OffHand::Used);
+        assert_eq!(off_hand("minecraft:shield", false, true, 72000), OffHand::Wait);
+        assert_eq!(off_hand("minecraft:bread", false, false, 32), OffHand::Wait);
+    }
+
+    #[test]
+    fn her_lance_in_the_main_hand_shoots_nothing() {
+        assert!(main_hand_busy(crate::tend_lance::LANCE_ITEM));
+        assert!(!main_hand_busy("minecraft:diamond_sword"));
+    }
+
+    #[test]
     fn charging_tops_out_after_five_seconds() {
         assert_eq!(charge_power(0), 1.0);
-        assert_eq!(charge_power(CHARGE_TICKS), CHARGE_POWER);
-        assert_eq!(charge_power(CHARGE_TICKS * 3), CHARGE_POWER);
+        assert!(charge_power(CHARGE_TICKS - 1) < CHARGE_POWER);
+        assert!((charge_power(CHARGE_TICKS) - CHARGE_POWER * 1.3).abs() < 1e-4);
+        assert_eq!(charge_power(CHARGE_TICKS * 3), charge_power(CHARGE_TICKS));
         assert!((CHARGE_PE * CHARGE_TICKS as f32 - HEART_MAX / 7.0).abs() < 0.01);
     }
 

@@ -6387,8 +6387,12 @@ impl Hooks for Mod {
         remote::take_keys(event);
     }
 
-    fn interaction_key_mapping_triggered(&self, _: &mut dyn ClientHost, event: &mut mod_api::InteractionKeyMappingTriggeredEvent) -> Flow {
+    fn interaction_key_mapping_triggered(&self, host: &mut dyn ClientHost, event: &mut mod_api::InteractionKeyMappingTriggeredEvent) -> Flow {
         if !remote::driving() {
+            // The off hand's turn: the main hand and what was aimed at had no use for the click.
+            if event.key == mod_api::InteractionKey::Use && event.hand == mod_api::Hand::Off {
+                tend::off_hand_turn(host, event.attempt == mod_api::InteractionAttempt::Press);
+            }
             return Flow::Continue;
         }
         event.swing_hand = false;
@@ -6451,12 +6455,6 @@ impl Hooks for Mod {
         tend::draw_hud(host, &mut *event.draw);
     }
 
-    fn right_click_empty(&self, host: &mut dyn ClientHost, event: &mut mod_api::RightClickEmptyEvent) {
-        if event.hand == mod_api::Hand::Main {
-            tend::clicked_empty(host);
-        }
-    }
-
     fn render_player_pre(&self, host: &dyn ClientHost, event: &mut mod_api::RenderPlayerPreEvent<'_>) -> Flow {
         // A player in Nitori is drawn as her.
         if possess::shown(event.player.id)
@@ -6499,6 +6497,11 @@ impl Hooks for Mod {
     /// The Remote Controller used on nothing: her owner's nearest Nitori with a Receiver answers.
     fn right_click_item(&self, host: HostSide<'_>, event: &mut mod_api::RightClickItemEvent<'_>) -> Flow {
         let item = event.click.stack.item();
+        if event.click.hand == mod_api::Hand::Off
+            && let HostSide::Client(host) = &host
+        {
+            tend::off_hand_item(&**host, event.click.stack);
+        }
         match host {
             HostSide::Server(host) if item.id(host) == remote::CONTROLLER => remote::call(host, event.click.player),
             HostSide::Client(host) if item.id(host) == remote::CONTROLLER => {}
