@@ -41,6 +41,7 @@ mod posts;
 mod gui_kit;
 mod filter;
 mod players;
+mod memory;
 mod tend;
 mod tend_lance;
 mod tend_flight;
@@ -1070,11 +1071,16 @@ fn forget(id: u32) -> Option<Known> {
     LATER.lock().ok().map(|mut l| l.remove(&id));
     SEEN.lock().ok().map(|mut s| s.remove(&id));
     TAGS.lock().ok().map(|mut t| t.remove(&id));
+    tend::clone_gone(id);
     KNOWN.lock().ok()?.remove(&id)
 }
 
 /// Each known doll's own id (`DollData::tag`), from its ticks.
 static TAGS: LazyLock<Mutex<HashMap<u32, u64>>> = LazyLock::new(Default::default);
+
+fn tag_of(id: u32) -> u64 {
+    TAGS.lock().ok().and_then(|t| t.get(&id).copied()).unwrap_or(0)
+}
 
 /// Doll `id` is the doll with its own id `tag`: any doll known under another entity id with that id
 /// is this one from an earlier load, and is forgotten. Returns the entity ids forgotten.
@@ -1360,15 +1366,18 @@ fn release(host: &mut dyn ServerHost, called: &Called) {
 /// The called dolls that never came: their chunks are let go.
 fn drop_late_calls(host: &mut dyn ServerHost) {
     let now = Instant::now();
-    let late: Vec<Called> = CALLED
+    let late: Vec<(u64, Called)> = CALLED
         .lock()
         .map(|mut c| {
             let tags: Vec<u64> = c.iter().filter(|(_, o)| o.until < now).map(|(&t, _)| t).collect();
-            tags.iter().filter_map(|t| c.remove(t)).collect()
+            tags.iter().filter_map(|t| Some((*t, c.remove(t)?))).collect()
         })
         .unwrap_or_default();
-    for called in &late {
+    for (tag, called) in &late {
         release(host, called);
+        if let Some(title) = memory::not_there(*tag) {
+            host.tell(called.by, Text::literal(format!("{title} isn't where she was last seen any more")));
+        }
     }
 }
 
@@ -1386,13 +1395,21 @@ fn answer_call(host: &mut dyn ServerHost, id: u32, tag: u64) -> bool {
 }
 
 /// Doll `id` stands by where it has been brought: at `at` in `dimension`, its block from now on.
+/// A phantom clone keeps the mode her doll is in.
 fn stand_by(host: &mut dyn ServerHost, id: u32, dimension: &str, at: [f64; 3]) {
     let holder = Holder::Entity(id);
     if DOLL.has(host, holder).unwrap_or(false) {
         let mut data = DOLL.get(host, holder).unwrap_or_default();
-        data.mode = goals::STANDBY;
-        data.standby_at = Some(block_under(at));
-        data.standby_in = Some(dimension.to_owned());
+        if tend::is_clone(id) {
+            // A phantom clone goes on as her doll does, from here.
+            data.mode = tend::original_mode(id).unwrap_or(data.mode);
+            data.standby_at = standby_block(data.mode, None, at);
+            data.anchor = nearest_anchor(dimension, data.owner, at);
+        } else {
+            data.mode = goals::STANDBY;
+            data.standby_at = Some(block_under(at));
+        }
+        data.standby_in = data.standby_at.map(|_| dimension.to_owned());
         goals::set_standby_at(id, data.standby_at);
         tell_state(id, &data);
         let _ = DOLL.set(host, holder, data);
@@ -1400,6 +1417,74 @@ fn stand_by(host: &mut dyn ServerHost, id: u32, dimension: &str, at: [f64; 3]) {
 }
 
 impl Mod {
+    fn draw_screen(&self, host: &dyn ClientHost, event: &mut ScreenRenderPostEvent<'_>) {
+        if tend_ui::ours(host, event.screen.id) {
+            tend_ui::draw(host, event.draw, event.screen.rect, event.screen.mouse);
+            return;
+        }
+        if satori_ui::ours(host, event.screen.id) {
+            satori_ui::draw(host, event.draw, event.screen.rect, event.screen.mouse);
+            return;
+        }
+        if joon_ui::ours(host, event.screen.id) {
+            joon_ui::draw(host, event.draw, event.screen.rect, event.screen.mouse);
+            return;
+        }
+        naming::draw(host, event.draw, event.screen);
+        let Some(net::Menu { title: name, total: size, offset, view, empty, big, switch_window, .. }) = CLIENT_MENU.lock().ok().and_then(|v| v.clone()) else {
+            return;
+        };
+        if event.screen.title.is_none_or(|t| host.text_string(t).ok().as_deref() != Some(name.as_str())) {
+            return;
+        }
+        let [x, y, _, _] = event.screen.rect;
+        tend_ui::draw_pack_button(event.draw, &name, event.screen.rect, event.screen.mouse);
+        // Moscow's slots past an item's stack: the item drawn again over a blank slot, with her count.
+        for (i, item, count) in big.iter().filter(|b| usize::from(b.0) < view) {
+            let i = usize::from(*i);
+            let (sx, sy) = (x + 8.0 + 18.0 * (i % 9) as f32, y + 18.0 + 18.0 * (i / 9) as f32);
+            if let Some(stack) = ItemStack::new(item.clone(), 1).to_game(host) {
+                event.draw.fill([sx, sy, 16.0, 16.0], 0xFF8B_8B8B);
+                event.draw.gui_draw_item_with(&stack, [sx, sy], Some(&short_count(*count)));
+            }
+        }
+        // The extension row: a chip's outline in each empty slot, as the armour slots have theirs.
+        let row = doll_menu::extension_row(view, name.starts_with(goals::JOON), switch_window.is_some());
+        for (k, _) in empty.iter().skip(view).take(remote::SLOTS).enumerate().filter(|(_, e)| **e) {
+            let i = row + k;
+            let (sx, sy) = (x + 8.0 + 18.0 * (i % 9) as f32, y + 18.0 + 18.0 * (i / 9) as f32);
+            event.draw.sprite("alice_dolls_native:gui/extension_slot", [0.0, 0.0, 16.0, 16.0], [sx, sy, 16.0, 16.0], None);
+        }
+        if name.starts_with(goals::NITORI) {
+            let (rect, mouse) = (event.screen.rect, event.screen.mouse);
+            nitori_power(&mut *event.draw, rect, mouse, None, CLIENT_NITORI_FE.lock().ok().and_then(|c| *c));
+            return;
+        }
+        if size <= goals::ARMOUR_SLOTS || name.starts_with(goals::JOON) {
+            return;
+        }
+        let first = !OUTLINES_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed);
+        let slots = [
+            (goals::armour_slot(size, 0), "helmet"),
+            (goals::armour_slot(size, 1), "chestplate"),
+            (goals::armour_slot(size, 2), "leggings"),
+            (goals::armour_slot(size, 3), "boots"),
+            (goals::shield_slot(size), "shield"),
+        ];
+        for (d, sprite) in slots {
+            // The doll's slot `d`, where this screen shows it, if it does.
+            let Some(i) = d.checked_sub(offset).filter(|&i| i < view) else { continue };
+            if empty.get(i) != Some(&true) {
+                continue;
+            }
+            let (sx, sy) = (x + 8.0 + 18.0 * (i % 9) as f32, y + 18.0 + 18.0 * (i / 9) as f32);
+            let drawn = event.draw.sprite(&format!("gui/sprites/container/slot/{sprite}"), [0.0, 0.0, 16.0, 16.0], [sx, sy, 16.0, 16.0], None);
+            if first {
+                debug(host, &format!("outline {sprite} at slot {i} ({sx},{sy}) of {name}: drawn {drawn}"));
+            }
+        }
+    }
+
     /// Does `job` to doll `id` now if its level is in place and nothing waits before it for the
     /// doll; otherwise in the doll's next tick (unless `wait` is up by then).
     fn at_doll(&self, host: &mut dyn ServerHost, id: u32, wait: Duration, job: Job) {
@@ -2749,6 +2834,50 @@ fn on_doll_screen(host: &dyn ClientHost, screen: &mod_api::ScreenView<'_>) -> bo
 }
 /// The key that opens the storage doll on your back.
 const BACK_KEY: &str = "open_back";
+/// The key that opens the doll on your back, whatever else is there.
+const DOLL_KEY: &str = "open_doll";
+/// Asked of a server by `DOLL_KEY` and the swap button: the doll, and not the backpack beside her.
+const DOLL_ONLY: u8 = 1;
+/// The swap button pressed on this client: to the doll on their back, or to the backpack.
+static CLIENT_SWAP: Mutex<Option<bool>> = Mutex::new(None);
+/// The Backpacks mod's screen.
+const BACKPACK_MENU: &str = "horizon_backpacks:backpack";
+
+/// The button that swaps between a doll's own menu and the backpack worn beside her: where it is on
+/// `screen`, what it says, and whether it goes to the doll.
+fn swap_button(host: &dyn ClientHost, screen: &mod_api::ScreenView<'_>) -> Option<([f32; 4], &'static str, bool)> {
+    let me = host.local_player()?;
+    let name = me.name(host)?;
+    let worn = CLIENT_WORN.lock().ok()?.get(&name)?.clone();
+    if !worn.iter().any(Option::is_none) {
+        return None;
+    }
+    let has = |doll: &str| worn.iter().flatten().any(|d| d.name == doll);
+    let [x, y, w, _] = screen.rect;
+    if screen.menu == Some(BACKPACK_MENU) {
+        let menu = tend::wearer(me.entity().id()) || worn.iter().flatten().any(|d| worn::opens(d.name));
+        return menu.then_some(([x + w - 64.0, y - 14.0, 64.0, 13.0], "Doll menu", true));
+    }
+    if on_doll_screen(host, screen) {
+        let title = screen.title.and_then(|t| host.text_string(t).ok())?;
+        let hers = title.starts_with(tend_ui::PACK_TITLE) || worn.iter().flatten().any(|d| worn::opens(d.name) && title.starts_with(d.name));
+        return hers.then_some(([x + w - 64.0, y - 14.0, 64.0, 13.0], "Backpack", false));
+    }
+    let own = (satori_ui::ours(host, screen.id) && has(goals::SATORI))
+        || (joon_ui::ours(host, screen.id) && has(goals::JOON))
+        || (screen.id == "mod" && host.mod_screen() == Some("yukari_gap_native") && has(goals::YUKARI));
+    own.then_some(([x + w - 70.0, y + 4.0, 64.0, 13.0], "Backpack", false))
+}
+
+fn over(r: [f32; 4], p: [f32; 2]) -> bool {
+    p[0] >= r[0] && p[0] < r[0] + r[2] && p[1] >= r[1] && p[1] < r[1] + r[3]
+}
+
+fn draw_swap(host: &dyn ClientHost, draw: &mut dyn mod_api::DrawContext, screen: &mod_api::ScreenView<'_>) {
+    if let Some((r, label, _)) = swap_button(host, screen) {
+        tend_ui::button(draw, r, label, over(r, screen.mouse));
+    }
+}
 /// What each player wears on their back, by the player's name, as the server last said: the dolls,
 /// and none for a backpack beside one.
 static CLIENT_WORN: LazyLock<Mutex<HashMap<String, Vec<Option<&'static Doll>>>>> = LazyLock::new(Default::default);
@@ -2888,11 +3017,15 @@ fn same_limited(a: &str, b: &str) -> bool {
     a == b || (is_horai(a) && is_horai(b))
 }
 
-/// How many dolls like `name` the owner has out.
+/// How many dolls like `name` the owner has out: not their phantom clones, nor one only remembered.
 fn active_like(owner: u128, name: &str) -> usize {
     KNOWN
         .lock()
-        .map(|k| k.values().filter(|k| k.owner == owner && same_limited(k.doll.name, name)).count())
+        .map(|k| {
+            k.iter()
+                .filter(|(id, k)| k.owner == owner && same_limited(k.doll.name, name) && !tend::is_clone(**id) && !memory::is_memo(**id))
+                .count()
+        })
         .unwrap_or(0)
 }
 
@@ -4522,6 +4655,7 @@ impl Mod {
     /// Dolls `ids` teleport to `player` and stand by.
     fn recall(&self, host: &mut dyn ServerHost, player: &PlayerView, ids: Vec<u32>) {
         let (mut came, mut coming) = (0, 0);
+        let standing = if ids.iter().any(|id| tend::is_clone(*id)) { "" } else { ", on standby" };
         for (n, id) in ids.into_iter().enumerate() {
             let a = n as f64 * 2.4;
             let at = [player.position[0] + a.cos() * 0.8, player.position[1], player.position[2] + a.sin() * 0.8];
@@ -4559,8 +4693,8 @@ impl Mod {
         let mut text = match came {
             0 if coming == 0 => "No dolls answered the bell".to_owned(),
             0 => String::new(),
-            1 => "1 doll came back, on standby".to_owned(),
-            n => format!("{n} dolls came back, on standby"),
+            1 => format!("1 doll came back{standing}"),
+            n => format!("{n} dolls came back{standing}"),
         };
         if coming > 0 {
             if !text.is_empty() {
@@ -5559,7 +5693,7 @@ impl mod_api::IPayloadHandler for DollPacket {
             }
         } else if self.0 == net::OPEN_BACK {
             if let Ok(player) = context.player() {
-                tend::ask(player.uuid());
+                tend::ask(player.uuid(), bytes.0.first() == Some(&DOLL_ONLY));
             }
         } else if self.0 == net::BIG_CLICK {
             if let Ok(player) = context.player()
@@ -5776,6 +5910,11 @@ impl Hooks for Mod {
                 .label("key.alice_dolls_native.open_back")
                 .context(mod_api::KeyConflictContext::InGame),
         );
+        reg.register_key_mapping(
+            mod_api::KeyRegistration::new(DOLL_KEY, "key.keyboard.n")
+                .label("key.alice_dolls_native.open_doll")
+                .context(mod_api::KeyConflictContext::InGame),
+        );
         for doll in DOLLS.iter() {
             let item = reg.item_key(doll.item);
             reg.item_part(item, DollItem);
@@ -5971,71 +6110,8 @@ impl Hooks for Mod {
     /// they are empty, as vanilla draws them in the player's own inventory and Touhou Little Maid
     /// in its maid's.
     fn screen_render_post(&self, host: &dyn ClientHost, event: &mut ScreenRenderPostEvent<'_>) {
-        if tend_ui::ours(host, event.screen.id) {
-            tend_ui::draw(host, event.draw, event.screen.rect, event.screen.mouse);
-            return;
-        }
-        if satori_ui::ours(host, event.screen.id) {
-            satori_ui::draw(host, event.draw, event.screen.rect, event.screen.mouse);
-            return;
-        }
-        if joon_ui::ours(host, event.screen.id) {
-            joon_ui::draw(host, event.draw, event.screen.rect, event.screen.mouse);
-            return;
-        }
-        naming::draw(host, event.draw, event.screen);
-        let Some(net::Menu { title: name, total: size, offset, view, empty, big, switch_window, .. }) = CLIENT_MENU.lock().ok().and_then(|v| v.clone()) else {
-            return;
-        };
-        if event.screen.title.is_none_or(|t| host.text_string(t).ok().as_deref() != Some(name.as_str())) {
-            return;
-        }
-        let [x, y, _, _] = event.screen.rect;
-        tend_ui::draw_pack_button(event.draw, &name, event.screen.rect, event.screen.mouse);
-        // Moscow's slots past an item's stack: the item drawn again over a blank slot, with her count.
-        for (i, item, count) in big.iter().filter(|b| usize::from(b.0) < view) {
-            let i = usize::from(*i);
-            let (sx, sy) = (x + 8.0 + 18.0 * (i % 9) as f32, y + 18.0 + 18.0 * (i / 9) as f32);
-            if let Some(stack) = ItemStack::new(item.clone(), 1).to_game(host) {
-                event.draw.fill([sx, sy, 16.0, 16.0], 0xFF8B_8B8B);
-                event.draw.gui_draw_item_with(&stack, [sx, sy], Some(&short_count(*count)));
-            }
-        }
-        // The extension row: a chip's outline in each empty slot, as the armour slots have theirs.
-        let row = doll_menu::extension_row(view, name.starts_with(goals::JOON), switch_window.is_some());
-        for (k, _) in empty.iter().skip(view).take(remote::SLOTS).enumerate().filter(|(_, e)| **e) {
-            let i = row + k;
-            let (sx, sy) = (x + 8.0 + 18.0 * (i % 9) as f32, y + 18.0 + 18.0 * (i / 9) as f32);
-            event.draw.sprite("alice_dolls_native:gui/extension_slot", [0.0, 0.0, 16.0, 16.0], [sx, sy, 16.0, 16.0], None);
-        }
-        if name.starts_with(goals::NITORI) {
-            let (rect, mouse) = (event.screen.rect, event.screen.mouse);
-            nitori_power(&mut *event.draw, rect, mouse, None, CLIENT_NITORI_FE.lock().ok().and_then(|c| *c));
-            return;
-        }
-        if size <= goals::ARMOUR_SLOTS || name.starts_with(goals::JOON) {
-            return;
-        }
-        let first = !OUTLINES_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed);
-        let slots = [
-            (goals::armour_slot(size, 0), "helmet"),
-            (goals::armour_slot(size, 1), "chestplate"),
-            (goals::armour_slot(size, 2), "leggings"),
-            (goals::armour_slot(size, 3), "boots"),
-            (goals::shield_slot(size), "shield"),
-        ];
-        for (d, sprite) in slots {
-            // The doll's slot `d`, where this screen shows it, if it does.
-            let Some(i) = d.checked_sub(offset).filter(|&i| i < view) else { continue };
-            if empty.get(i) != Some(&true) {
-                continue;
-            }
-            let (sx, sy) = (x + 8.0 + 18.0 * (i % 9) as f32, y + 18.0 + 18.0 * (i / 9) as f32);
-            let drawn = event.draw.sprite(&format!("gui/sprites/container/slot/{sprite}"), [0.0, 0.0, 16.0, 16.0], [sx, sy, 16.0, 16.0], None);
-            if first {
-                debug(host, &format!("outline {sprite} at slot {i} ({sx},{sy}) of {name}: drawn {drawn}"));
-            }
-        }
+        self.draw_screen(host, event);
+        draw_swap(host, event.draw, event.screen);
     }
 
     /// Typing on Joon's screen goes into her item search.
@@ -6115,6 +6191,14 @@ impl Hooks for Mod {
         host: &dyn ClientHost,
         event: &mut mod_api::ScreenMouseButtonPressedPreEvent<'_>,
     ) -> Flow {
+        if let Some((r, _, doll)) = swap_button(host, event.screen)
+            && over(r, event.screen.mouse)
+        {
+            if event.button == 0 {
+                CLIENT_SWAP.lock().ok().map(|mut s| *s = Some(doll));
+            }
+            return Flow::Cancel;
+        }
         if tend_ui::ours(host, event.screen.id) {
             tend_ui::pressed(event.screen.rect, event.screen.mouse, event.button);
             return Flow::Cancel;
@@ -6229,6 +6313,13 @@ impl Hooks for Mod {
         }
         if host.consume_click("alice_dolls_native", BACK_KEY) {
             let _ = host.send_payload_to_server(&mod_api::PayloadId(net::OPEN_BACK.into()), mod_api::PayloadBytes(Vec::new()));
+        }
+        let swap = CLIENT_SWAP.lock().ok().and_then(|mut s| s.take());
+        if host.consume_click("alice_dolls_native", DOLL_KEY) || swap == Some(true) {
+            let _ = host.send_payload_to_server(&mod_api::PayloadId(net::OPEN_BACK.into()), mod_api::PayloadBytes(vec![DOLL_ONLY]));
+        }
+        if swap == Some(false) {
+            tend_ui::open_pack();
         }
         if let Some(name) = naming::take_to_send() {
             let _ = host.send_payload_to_server(&mod_api::PayloadId(net::NAME.into()), mod_api::PayloadBytes(name.into_bytes()));
@@ -6535,14 +6626,21 @@ impl Hooks for Mod {
 
     fn server_stopping(&self, host: &mut dyn ServerHost, _event: &mut mod_api::ServerStoppingEvent) {
         satori::server_stopping(host);
+        memory::stopping();
     }
 
     fn server_stopped(&self, _host: &mut dyn ServerHost, _event: &mut mod_api::ServerStoppedEvent) {
         satori::server_stopped();
     }
 
+    fn client_player_logging_out(&self, _host: &mut dyn ClientHost, _event: &mut mod_api::ClientPlayerLoggingOutEvent) {
+        tend_ui::untick_all();
+    }
+
+    /// The dolls ticked in a panel are outlined on the screen of whoever ticked them.
     /// Satori on the back: the mobs and players near are outlined, on this screen alone.
     fn entity_outline(&self, host: &dyn ClientHost, event: &mut mod_api::EntityOutlineEvent<'_>) {
+        tend_ui::outline(event.entity_id, event.outline);
         satori_ui::outline(host, event.entity_id, event.kind, event.outline);
     }
 
@@ -6718,6 +6816,7 @@ impl Hooks for Mod {
         if !matches!(event.phase, ServerTickPhase::ServerTickEnd { .. }) {
             return;
         }
+        memory::tick(host);
         drop_late_calls(host);
         let placed = CREATIVE_TAKE.lock().map(|mut t| std::mem::take(&mut *t)).unwrap_or_default();
         for (player, hand, item, left) in placed {
@@ -6927,7 +7026,16 @@ impl Hooks for Mod {
             if player.level(host).is_none_or(|level| level.dimension_id() != host.dimension()) {
                 continue;
             }
-            if let Some(id) = worn::open_asked(host, player) {
+            if let Some((id, name)) = worn::open_asked(host, player) {
+                if name == goals::JOON {
+                    self.open_joon(host, uuid, id, joon_play::View::Edit);
+                    continue;
+                }
+                if name == goals::YUKARI {
+                    // Yukari Gaps opens its travel screen from her when the client asks it to.
+                    send_doll_packet(host, uuid, net::GAPS, &id.to_le_bytes());
+                    continue;
+                }
                 self.open_inventory(host, uuid, id);
                 if !OPEN.lock().is_ok_and(|o| o.get(&uuid).is_some_and(|(d, _)| *d == id)) {
                     host.action_bar(uuid, Text::literal("Your doll's storage wouldn't open"));
@@ -6951,7 +7059,7 @@ impl Hooks for Mod {
         if event.loaded_from_disk
             && event.kind == KIND
             && DOLL.has(host, Holder::Entity(event.entity)).unwrap_or(false)
-            && DOLL.get(host, Holder::Entity(event.entity)).is_ok_and(|d| d.phantom)
+            && DOLL.get(host, Holder::Entity(event.entity)).is_ok_and(|d| d.phantom && d.copy_of == 0)
         {
             return Flow::Cancel;
         }
@@ -7327,6 +7435,13 @@ impl Hooks for Mod {
             && !tend::is_clone(id)
             && !host.entity(id).and_then(|e| e.level(host)).map(|l| l.dimension_id().to_owned()).is_some_and(|d| tend::clone_back(id, &data, &d))
         {
+            forget(id);
+            if let Some(e) = host.entity(id) {
+                e.remove(host, mod_api::RemovalReason::Discarded);
+            }
+            return;
+        }
+        if data.phantom && memory::take_cleared(data.tag) {
             forget(id);
             if let Some(e) = host.entity(id) {
                 e.remove(host, mod_api::RemovalReason::Discarded);

@@ -91,6 +91,10 @@ fn on_back(host: &mut dyn ServerHost, player: u128) -> Vec<(usize, String)> {
     worn.into_iter().map(|(slot, item)| (slot, item.item().id(host))).collect()
 }
 
+pub(crate) fn beside_backpack(host: &mut dyn ServerHost, player: u128) -> bool {
+    on_back(host, player).iter().any(|(_, item)| item == BACKPACK)
+}
+
 pub(crate) fn tend_on_back(host: &mut dyn ServerHost, player: u128) -> Option<DollStack> {
     on_back(host, player).into_iter().filter_map(|(slot, _)| worn_stack(host, player, slot)).find(crate::tend::is_hers)
 }
@@ -329,6 +333,7 @@ pub(crate) fn tick(host: &mut dyn ServerHost, players: &[PlayerView]) {
     for p in players {
         sort_back(host, p.uuid);
         let back = on_back(host, p.uuid);
+        tag_wearer(host, p.uuid, &back);
         let dolls: Vec<&'static Doll> = back.iter().filter_map(|(_, item)| crate::doll_for_item(item)).collect();
         let gifts_off = crate::tend::worn_by(p.uuid)
             .then(|| tend_on_back(host, p.uuid))
@@ -432,14 +437,44 @@ fn give_effects(host: &mut dyn ServerHost, player: u128, dolls: &[&'static Doll]
 /// The other worn thing the same key opens: the Backpacks mod's, which opens its own.
 const BACKPACK: &str = "horizon_backpacks:backpack";
 
-/// Which of the worn items the key opens: the first that opens, or the last when sneaking.
-fn opened(worn: &[(usize, String)], sneaking: bool) -> Option<&(usize, String)> {
-    let mut opens = worn.iter().filter(|(_, item)| item == BACKPACK || storage_doll(item).is_some());
-    if sneaking { opens.next_back() } else { opens.next() }
+/// The tag on a player with such a doll on their back: the Backpacks mod's key then leaves the plain
+/// press to her, and opens the backpack beside her when they sneak.
+const MENU_TAG: &str = "alice_dolls.back_menu";
+
+/// Which of the worn dolls the key opens: the first with a menu. Sneaking, the backpack beside her
+/// (which the Backpacks mod opens), or with none the last such doll; `doll_only`, never the backpack.
+fn opened(worn: &[(usize, String)], sneaking: bool, doll_only: bool) -> Option<&(usize, String)> {
+    let mut dolls = worn.iter().filter(|(_, item)| menu_doll(item).is_some());
+    if !sneaking || doll_only {
+        return dolls.next();
+    }
+    if worn.iter().any(|(_, item)| item == BACKPACK) { None } else { dolls.next_back() }
 }
 
-fn storage_doll(item: &str) -> Option<&'static Doll> {
-    crate::doll_for_item(item).filter(|d| d.name == goals::RUSSIA || d.name == goals::MOSCOW)
+/// Whether doll `name` has a menu of her own to open off a back: her storage, or her own screen.
+pub(crate) fn opens(name: &str) -> bool {
+    [goals::RUSSIA, goals::MOSCOW, goals::YUKARI, goals::JOON, goals::SATORI].contains(&name)
+}
+
+fn menu_doll(item: &str) -> Option<&'static Doll> {
+    crate::doll_for_item(item).filter(|d| opens(d.name))
+}
+
+fn tag_wearer(host: &mut dyn ServerHost, uuid: u128, worn: &[(usize, String)]) {
+    let Some(entity) = host.player(uuid).map(|p| p.entity()) else { return };
+    let tagged = entity.tags(host).is_some_and(|t| t.iter().any(|t| t == MENU_TAG));
+    let wants = crate::tend::worn_by(uuid) || worn.iter().any(|(_, item)| menu_doll(item).is_some());
+    if wants && !tagged {
+        entity.add_tag(host, MENU_TAG);
+    } else if tagged && !wants {
+        entity.remove_tag(host, MENU_TAG);
+    }
+}
+
+/// Ticks a carrier waits with no screen before it goes: Yukari's screen is another mod's, so hers is
+/// given a minute.
+fn patience(doll: &Doll) -> u32 {
+    if doll.name == goals::YUKARI { 1200 } else { 20 }
 }
 
 struct Carried {
@@ -454,7 +489,13 @@ struct Carried {
 static CARRIED: LazyLock<Mutex<HashMap<u32, Carried>>> = LazyLock::new(Default::default);
 static DONE: LazyLock<Mutex<HashSet<u32>>> = LazyLock::new(Default::default);
 /// Players who pressed the key, for the end of their level's tick.
-static ASKED: Mutex<Vec<u128>> = Mutex::new(Vec::new());
+static ASKED: Mutex<Vec<(u128, bool)>> = Mutex::new(Vec::new());
+/// Joon's stock asked for from her screen off a back: her owner and her carrier.
+static STOCK_ASKED: Mutex<Vec<(u128, u32)>> = Mutex::new(Vec::new());
+
+pub(crate) fn ask_stock(player: u128, carrier: u32) {
+    STOCK_ASKED.lock().ok().filter(|q| q.len() < 64).map(|mut q| q.push((player, carrier)));
+}
 
 /// Whose worn doll carrier `id` is, if it is one.
 pub(crate) fn carried(id: u32) -> Option<u128> {
@@ -500,12 +541,12 @@ fn tend_pack(host: &mut dyn ServerHost, player: PlayerRef) -> Option<u32> {
     Some(id)
 }
 
-pub(crate) fn ask(player: u128) {
+pub(crate) fn ask(player: u128, doll_only: bool) {
     if let Ok(mut asked) = ASKED.lock()
         && asked.len() < 64
-        && !asked.contains(&player)
+        && asked.iter().all(|(p, _)| *p != player)
     {
-        asked.push(player);
+        asked.push((player, doll_only));
     }
 }
 
@@ -529,35 +570,56 @@ pub(crate) fn londons_to_shanghais(host: &mut dyn ServerHost, player: u128) {
 }
 
 pub(crate) fn waiting() -> Vec<u128> {
-    [&ASKED, &PACK_ASKED].iter().filter_map(|q| q.lock().ok().map(|q| q.clone())).flatten().collect()
+    let mut all = PACK_ASKED.lock().map(|q| q.clone()).unwrap_or_default();
+    all.extend(ASKED.lock().iter().flat_map(|q| q.iter().map(|(p, _)| *p)));
+    all.extend(STOCK_ASKED.lock().iter().flat_map(|q| q.iter().map(|(p, _)| *p)));
+    all
 }
 
 pub(crate) fn forget(player: u128) {
-    for q in [&ASKED, &PACK_ASKED] {
-        if let Ok(mut q) = q.lock() {
-            q.retain(|p| *p != player);
-        }
-    }
+    PACK_ASKED.lock().ok().map(|mut q| q.retain(|p| *p != player));
+    ASKED.lock().ok().map(|mut q| q.retain(|(p, _)| *p != player));
+    STOCK_ASKED.lock().ok().map(|mut q| q.retain(|(p, _)| *p != player));
 }
 
-pub(crate) fn open_asked(host: &mut dyn ServerHost, player: PlayerRef) -> Option<u32> {
+/// What `player` asked to open off their back: its carrier, and whose menu it is (her storage for a
+/// name with no screen of her own).
+pub(crate) fn open_asked(host: &mut dyn ServerHost, player: PlayerRef) -> Option<(u32, &'static str)> {
     let uuid = player.uuid();
     let pack = PACK_ASKED.lock().ok().and_then(|mut a| a.iter().position(|p| *p == uuid).map(|at| a.remove(at)));
     if pack.is_some() {
-        return tend_pack(host, player);
+        return tend_pack(host, player).map(|id| (id, ""));
     }
-    {
+    let stock = STOCK_ASKED.lock().ok().and_then(|mut a| a.iter().position(|(p, _)| *p == uuid).map(|at| a.remove(at)));
+    if let Some((_, id)) = stock {
+        return (carried(id) == Some(uuid)).then_some((id, ""));
+    }
+    let doll_only = {
         let mut asked = ASKED.lock().ok()?;
-        let at = asked.iter().position(|p| *p == uuid)?;
-        asked.remove(at);
-    }
+        let at = asked.iter().position(|(p, _)| *p == uuid)?;
+        asked.remove(at).1
+    };
     if crate::OPEN.lock().is_ok_and(|o| o.contains_key(&uuid)) && host.menu_contents(uuid).is_some() {
         return None;
     }
     let sneaking = player.is_secondary_use_active(host) == Some(true);
     let worn = on_back(host, uuid);
-    let (slot, item) = opened(&worn, sneaking)?.clone();
-    let doll = storage_doll(&item)?;
+    let Some((slot, item)) = opened(&worn, sneaking, doll_only).cloned() else {
+        // Satori on their head, with nothing of theirs on the back that this press opens.
+        if doll_only || !worn.iter().any(|(_, item)| item == BACKPACK) {
+            crate::satori::asked(uuid);
+        }
+        return None;
+    };
+    let doll = menu_doll(&item)?;
+    let own_screen = [goals::YUKARI, goals::JOON, goals::SATORI].contains(&doll.name);
+    if own_screen && host.menu_contents(uuid).is_some() {
+        host.close_menu(uuid);
+    }
+    if doll.name == goals::SATORI {
+        crate::satori::asked(uuid);
+        return None;
+    }
     let stack = worn_stack(host, uuid, slot)?;
     let data = data_in(doll, uuid, &stack);
     // One from before, whose screen is gone.
@@ -575,7 +637,12 @@ pub(crate) fn open_asked(host: &mut dyn ServerHost, player: PlayerRef) -> Option
         discard(host, id);
         return None;
     }
-    Some(id)
+    if doll.name == goals::YUKARI
+        && let Some(entity) = host.entity(id)
+    {
+        entity.add_tag(host, &crate::owner_tag(uuid));
+    }
+    Some((id, if own_screen { doll.name } else { "" }))
 }
 
 /// The doll a doll item is, as its data.
@@ -592,6 +659,7 @@ fn data_in(doll: &Doll, owner: u128, stack: &DollStack) -> DollData {
         whitelist: crate::filter_in(stack).1,
         nickname: crate::name_in(doll, stack),
         tag: crate::tag_in(stack).unwrap_or(0),
+        trades: crate::joon::trades_from_item(stack.container()),
         ..DollData::default()
     }
 }
@@ -606,7 +674,7 @@ fn stack_with(stack: &DollStack, doll: &'static Doll, data: &DollData) -> DollSt
         extensions: data.extensions.clone(),
         favour: data.favour,
         form_level: data.form_level,
-        trades: Vec::new(),
+        trades: data.trades.clone(),
         filter: data.filter.clone(),
         whitelist: data.whitelist,
         nickname: data.nickname.clone(),
@@ -674,20 +742,26 @@ fn tick_carriers(host: &mut dyn ServerHost) {
         _ => return,
     };
     for (id, player, slot, doll) in carriers {
+        let selling = doll.name == goals::JOON && crate::joon_play::shows(id);
         let backs = crate::OPEN.lock().is_ok_and(|o| o.get(&player).is_some_and(|(d, _)| *d == id)) || doll_menu::backs(id);
         let shown = backs && host.menu_contents(player).is_some();
         // Taken off (a death, a command) while open: the screen goes with it.
-        if shown && !on_back(host, player).iter().any(|(s, item)| *s == slot && item == doll.item) {
-            host.close_menu(player);
+        if !on_back(host, player).iter().any(|(s, item)| *s == slot && item == doll.item) {
+            if shown {
+                host.close_menu(player);
+            } else {
+                discard(host, id);
+                continue;
+            }
         }
         let idle = match CARRIED.lock().ok().as_mut().and_then(|c| c.get_mut(&id)) {
             Some(c) => {
-                c.idle = if shown { 0 } else { c.idle + 1 };
+                c.idle = if shown || selling { 0 } else { c.idle + 1 };
                 c.idle
             }
             None => continue,
         };
-        if idle > 20 {
+        if idle > patience(doll) {
             discard(host, id);
         }
     }
@@ -701,7 +775,16 @@ pub(crate) fn stand_tick(host: &mut dyn ServerHost, id: u32) -> bool {
         }
         return false;
     }
-    carried(id).is_some()
+    let ours = carried(id).is_some();
+    // Yukari's, taken along through a gap to another level: a new entity there, and no one's.
+    if !ours
+        && TICKS.load(std::sync::atomic::Ordering::Relaxed) % 20 == 0
+        && let Some(entity) = host.entity(id)
+        && entity.tags(host).is_some_and(|t| t.iter().any(|t| t == doll_menu::STAND_TAG) && t.iter().any(|t| t.starts_with("alice_dolls.owner.")))
+    {
+        entity.remove(host, mod_api::RemovalReason::Discarded);
+    }
+    ours
 }
 
 pub(crate) fn put_back(host: &mut dyn ServerHost, player: u128, stack: &DollStack) -> bool {
@@ -744,12 +827,21 @@ mod tests {
         let russia = crate::doll_named(goals::RUSSIA).unwrap().item;
         let shanghai = crate::doll_named(goals::SHANGHAI).unwrap().item;
         let both = worn(&[russia, BACKPACK]);
-        assert_eq!(opened(&both, false).unwrap().0, BACK[0]);
-        assert_eq!(opened(&both, true).unwrap().0, BACK[1]);
+        assert_eq!(opened(&both, false, false).unwrap().0, BACK[0]);
+        assert!(opened(&both, true, false).is_none(), "sneaking: the backpack, which its own mod opens");
+        assert_eq!(opened(&both, true, true).unwrap().0, BACK[0]);
+        // The doll comes first wherever the backpack is.
+        assert_eq!(opened(&worn(&[BACKPACK, russia]), false, false).unwrap().0, BACK[1]);
+        for name in [goals::MOSCOW, goals::YUKARI, goals::JOON, goals::SATORI] {
+            let item = crate::doll_named(name).unwrap().item;
+            assert_eq!(opened(&worn(&[BACKPACK, item]), false, false).unwrap().1, item);
+            let two = worn(&[item, russia]);
+            assert_eq!(opened(&two, true, false).unwrap().1, russia);
+        }
         // A doll with no storage to open is passed over.
         let second = worn(&[shanghai, russia]);
-        assert_eq!(opened(&second, false).unwrap().0, BACK[1]);
-        assert!(opened(&worn(&[shanghai, "minecraft:elytra"]), false).is_none());
+        assert_eq!(opened(&second, false, false).unwrap().0, BACK[1]);
+        assert!(opened(&worn(&[shanghai, "minecraft:elytra"]), false, false).is_none());
     }
 
     #[test]

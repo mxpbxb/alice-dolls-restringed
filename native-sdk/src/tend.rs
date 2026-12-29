@@ -102,7 +102,7 @@ struct State {
     fallen: HashMap<u128, u32>,
     viewing: HashSet<u128>,
     acts: Vec<(u128, crate::tend_ui::Act)>,
-    asked: Vec<u128>,
+    asked: Vec<(u128, bool)>,
     fires: Vec<u128>,
     hearts: HashMap<u128, Heart>,
     bullets: Vec<Bullet>,
@@ -156,7 +156,11 @@ fn frame_stack(host: &mut dyn ServerHost, entity: mod_api::EntityRef) -> Option<
 }
 
 fn item_rows(host: &mut dyn ServerHost) -> Vec<crate::tend_ui::Row> {
-    let out_tags: HashSet<u64> = crate::TAGS.lock().map(|t| t.values().copied().collect()).unwrap_or_default();
+    let out_tags: HashSet<u64> = crate::TAGS
+        .lock()
+        .map(|t| t.iter().filter(|(id, _)| !crate::memory::is_memo(**id)).map(|(_, g)| *g).collect())
+        .unwrap_or_default();
+    let reach = if WIDE.lock().is_ok_and(|w| w.is_some_and(|at| at.elapsed() < WIDE_FOR)) { SCAN_REACH } else { LOOSE_REACH };
     let mut rows = Vec::new();
     let mut map = HashMap::new();
     let mut add = |rows: &mut Vec<crate::tend_ui::Row>, s: &ItemStack, at: ItemAt, owner: String, place: String| {
@@ -193,7 +197,7 @@ fn item_rows(host: &mut dyn ServerHost) -> Vec<crate::tend_ui::Row> {
     for p in &players {
         let Some(level) = host.level(&p.dimension) else { continue };
         let found = level
-            .entities_in(host, p.position.map(|v| v - LOOSE_REACH), p.position.map(|v| v + LOOSE_REACH))
+            .entities_in(host, p.position.map(|v| v - reach), p.position.map(|v| v + reach))
             .unwrap_or_default();
         let dim = p.dimension.trim_start_matches("minecraft:").to_owned();
         for e in found {
@@ -215,7 +219,9 @@ fn item_rows(host: &mut dyn ServerHost) -> Vec<crate::tend_ui::Row> {
             }
         }
     }
-    for (dim, pos) in crate::satori::opened_containers().into_iter().take(CHESTS_MAX) {
+    let mut boxes: HashSet<(String, [i32; 3])> = SCANNED.lock().map(|s| s.clone()).unwrap_or_default();
+    boxes.extend(crate::satori::opened_containers().into_iter().take(CHESTS_MAX));
+    for (dim, pos) in boxes {
         if rows.len() >= ITEM_ROWS_MAX {
             break;
         }
@@ -229,6 +235,92 @@ fn item_rows(host: &mut dyn ServerHost) -> Vec<crate::tend_ui::Row> {
         *m = map;
     }
     rows
+}
+
+const SCAN_REACH: f64 = 256.0;
+const SCAN_BLOCKS: i32 = 64;
+const SCAN_BUDGET: std::time::Duration = std::time::Duration::from_micros(1500);
+const WIDE_FOR: std::time::Duration = std::time::Duration::from_secs(120);
+
+struct Scan {
+    player: u128,
+    dimension: String,
+    from: [i32; 2],
+    next: i32,
+    boxes: u32,
+    dolls: u32,
+    holds: HashMap<mod_api::BlockKey, bool>,
+}
+
+static SCAN: Mutex<Option<Scan>> = Mutex::new(None);
+static SCANNED: LazyLock<Mutex<HashSet<(String, [i32; 3])>>> = LazyLock::new(Default::default);
+static WIDE: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
+fn may_hold(id: &str) -> bool {
+    ["chest", "barrel", "shulker", "crate", "drawer", "dropper", "dispenser", "hopper", "shelf"].iter().any(|w| id.contains(w)) && !id.contains("ender_chest")
+}
+
+fn start_scan(p: &PlayerView) {
+    if let Ok(mut s) = SCAN.lock() {
+        *s = Some(Scan {
+            player: p.uuid,
+            dimension: p.dimension.clone(),
+            from: [p.position[0].floor() as i32 - SCAN_BLOCKS, p.position[2].floor() as i32 - SCAN_BLOCKS],
+            next: 0,
+            boxes: 0,
+            dolls: 0,
+            holds: HashMap::new(),
+        });
+    }
+}
+
+fn scan_tick(host: &mut dyn ServerHost) {
+    let Some(mut s) = SCAN.lock().ok().and_then(|mut s| s.take()) else { return };
+    let side = 2 * SCAN_BLOCKS + 1;
+    let started = std::time::Instant::now();
+    let Some(level) = host.level(&s.dimension) else { return };
+    let Some((low, height)) = level.height(host) else { return };
+    while s.next < side * side && started.elapsed() < SCAN_BUDGET {
+        let (x, z) = (s.from[0] + s.next % side, s.from[1] + s.next / side);
+        s.next += 1;
+        if host.chunk(level, [x >> 4, z >> 4]).is_none() {
+            continue;
+        }
+        for y in low..low + height {
+            let Some(block) = level.block(host, [x, y, z]) else { continue };
+            let holds = match s.holds.get(&block) {
+                Some(h) => *h,
+                None => {
+                    let h = may_hold(&block.id(host));
+                    s.holds.insert(block, h);
+                    h
+                }
+            };
+            if !holds {
+                continue;
+            }
+            s.boxes += 1;
+            let dolls = chest_stacks(host, &s.dimension, [x, y, z]).iter().filter(|(_, st)| crate::doll_for_item(&st.item).is_some()).count();
+            if dolls > 0 {
+                s.dolls += dolls as u32;
+                SCANNED.lock().ok().filter(|f| f.len() < CHESTS_MAX).map(|mut f| f.insert((s.dimension.clone(), [x, y, z])));
+            }
+        }
+    }
+    if s.next < side * side {
+        let share = s.next * 100 / (side * side);
+        if s.next / side % 8 == 0 {
+            host.action_bar(s.player, Text::literal(format!("Alice Doll : scanning, {share}%")));
+        }
+        if let Ok(mut g) = SCAN.lock() {
+            g.get_or_insert(s);
+        }
+        return;
+    }
+    host.tell(s.player, Text::literal(format!("Alice Doll : I looked in {} containers and found {} dolls in them", s.boxes, s.dolls)));
+    if STATE.lock().is_ok_and(|st| st.viewing.contains(&s.player)) {
+        send_view(host, s.player);
+    }
 }
 
 pub(crate) fn has_her(host: &mut dyn ServerHost, owner: u128) -> bool {
@@ -394,6 +486,14 @@ fn copy_into(from: &crate::DollData, to: &mut crate::DollData, name: String) {
 
 fn with_tag(tag: u64) -> Option<u32> {
     crate::TAGS.lock().ok().and_then(|t| t.iter().find(|(_, g)| **g == tag).map(|(id, _)| *id))
+}
+
+pub(crate) fn copy_of(id: u32) -> u64 {
+    CLONES.lock().ok().and_then(|c| c.get(&id).map(|c| c.of)).unwrap_or(0)
+}
+
+pub(crate) fn original_mode(id: u32) -> Option<u8> {
+    crate::seen(original_of(id)?).map(|s| s.mode)
 }
 
 pub(crate) fn original_of(id: u32) -> Option<u32> {
@@ -609,11 +709,11 @@ pub(crate) fn level_of(_owner: u128) -> u32 {
 }
 
 
-pub(crate) fn ask(player: u128) {
+pub(crate) fn ask(player: u128, doll_only: bool) {
     if let Ok(mut s) = STATE.lock()
         && s.asked.len() < 64
     {
-        s.asked.push(player);
+        s.asked.push((player, doll_only));
     }
 }
 
@@ -746,15 +846,21 @@ impl Mod {
         for (player, stance) in crate::tend_lance::take_told() {
             crate::send_doll_packet(host, player, crate::net::TEND_STANCE, &[stance]);
         }
-        let asked: Vec<u128> = STATE.lock().map(|mut s| std::mem::take(&mut s.asked)).unwrap_or_default();
-        for player in asked {
-            if carried(host, player).iter().any(|(w, ..)| *w == Where::Back) {
+        let asked: Vec<(u128, bool)> = STATE.lock().map(|mut s| std::mem::take(&mut s.asked)).unwrap_or_default();
+        for (player, doll_only) in asked {
+            if !carried(host, player).iter().any(|(w, ..)| *w == Where::Back) {
+                crate::worn::ask(player, doll_only);
+                continue;
+            }
+            let sneaking = host.player(player).is_some_and(|p| p.is_secondary_use_active(host) == Some(true));
+            if doll_only || !sneaking || !crate::worn::beside_backpack(host, player) {
+                if host.menu_contents(player).is_some() {
+                    host.close_menu(player);
+                }
                 self.open_tend_panel(host, player);
-            } else {
-                crate::worn::ask(player);
-                crate::satori::asked(player);
             }
         }
+        scan_tick(host);
         let acts = STATE.lock().map(|mut s| std::mem::take(&mut s.acts)).unwrap_or_default();
         for (player, act) in acts {
             self.tend_act(host, player, act);
@@ -1110,6 +1216,13 @@ impl Mod {
             }
             Want::Pack(id) | Want::Slots(id) => id,
         };
+        let id = match with_tag(w.tag).filter(|_| w.tag != 0 && host.entity(id).is_none()).filter(|n| host.entity(*n).is_some()) {
+            Some(back) => {
+                w.what = if matches!(w.what, Want::Slots(_)) { Want::Slots(back) } else { Want::Pack(back) };
+                back
+            }
+            None => id,
+        };
         let here = player.level(host).map(|l| l.dimension_id().to_owned());
         let there = host.entity(id).and_then(|e| e.level(host)).map(|l| l.dimension_id().to_owned());
         if there.is_none() {
@@ -1225,7 +1338,7 @@ impl Mod {
                 return;
             }
         }
-        let needs = !matches!(act.action, Action::Refresh | Action::Backpack | Action::Ender | Action::Slots | Action::Lance | Action::ToBack | Action::GuignolNear | Action::AliceMenu);
+        let needs = !matches!(act.action, Action::Refresh | Action::Backpack | Action::Ender | Action::Slots | Action::Lance | Action::ToBack | Action::GuignolNear | Action::AliceMenu | Action::Scan);
         if needs && ids.is_empty() {
             tell(host, "tick some dolls first");
             send_view(host, player);
@@ -1237,6 +1350,11 @@ impl Mod {
         };
         match act.action {
             Action::Close | Action::Refresh => {}
+            Action::Scan => {
+                WIDE.lock().ok().map(|mut w| *w = Some(std::time::Instant::now()));
+                start_scan(&p);
+                tell(host, "looking for dolls all round you");
+            }
             Action::Standby | Action::Follow | Action::Patrol => {
                 let mode = match act.action {
                     Action::Standby => goals::STANDBY,
@@ -1510,12 +1628,20 @@ impl Mod {
                     CLONES.lock().ok().map(|mut c| c.insert(clone, CloneOf { dimension: s.dimension.clone(), of: tag, n }));
                     made += 1;
                 }
-                tell(host, &format!("{made} phantom clones, until you clear them"));
+                tell(host, &if made == 0 { "bring those dolls here first".to_owned() } else { format!("{made} phantom clones, until you clear them") });
             }
             Action::ClearPhantoms => {
                 let mut gone = 0;
                 for &id in &ids {
-                    if is_phantom(id) || host.entity(id).is_none() {
+                    if is_phantom(id) {
+                        continue;
+                    }
+                    if host.entity(id).is_none() {
+                        if is_clone(id) {
+                            crate::memory::clear_later(crate::tag_of(id));
+                            crate::forget(id);
+                            gone += 1;
+                        }
                         continue;
                     }
                     let clone = is_clone(id) || DOLL.get(host, Holder::Entity(id)).is_ok_and(|d| d.phantom);
@@ -1640,6 +1766,9 @@ fn send_view(host: &mut dyn ServerHost, player: u128) {
             let k = crate::known(id)?;
             let last = crate::seen(id);
             let place = match &last {
+                Some(s) if s.when.elapsed() >= crate::SEEN_FRESH => {
+                    format!("last seen {} {:.0} {:.0} {:.0}", s.dimension.trim_start_matches("minecraft:"), s.at[0], s.at[1], s.at[2])
+                }
                 Some(s) => format!("{} {:.0} {:.0} {:.0}", s.dimension.trim_start_matches("minecraft:"), s.at[0], s.at[1], s.at[2]),
                 None => "not loaded".to_owned(),
             };
@@ -1704,6 +1833,7 @@ enum Want {
 
 struct Wanted {
     what: Want,
+    tag: u64,
     tries: u8,
     until: std::time::Instant,
 }
@@ -1721,8 +1851,12 @@ pub(crate) fn forget(player: u128) {
 }
 
 fn want(player: u128, what: Want) {
+    let tag = match what {
+        Want::Pack(id) | Want::Slots(id) => crate::tag_of(id),
+        Want::Ender => 0,
+    };
     if let Ok(mut q) = WANTED.lock() {
-        q.insert(player, Wanted { what, tries: 0, until: std::time::Instant::now() + LOAD_WAIT });
+        q.insert(player, Wanted { what, tag, tries: 0, until: std::time::Instant::now() + LOAD_WAIT });
     }
 }
 

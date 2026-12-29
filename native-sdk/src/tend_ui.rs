@@ -67,9 +67,10 @@ pub(crate) enum Action {
     Secret,
     Ender,
     Slots,
+    Scan,
 }
 
-const ACTIONS: [Action; 31] = [
+const ACTIONS: [Action; 32] = [
     Action::Close,
     Action::Refresh,
     Action::Standby,
@@ -101,6 +102,7 @@ const ACTIONS: [Action; 31] = [
     Action::Secret,
     Action::Ender,
     Action::Slots,
+    Action::Scan,
 ];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -226,6 +228,10 @@ static PACK_SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 static ON_BACK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static OPEN_PACK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+pub(crate) fn open_pack() {
+    OPEN_PACK.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 fn tabs() -> Vec<(Tab, &'static str)> {
     let mut t = TABS.to_vec();
     if PACK_SHOWN.load(std::sync::atomic::Ordering::Relaxed) {
@@ -274,10 +280,23 @@ pub(crate) fn receive(data: &[u8]) {
     });
 }
 
+const PICKED: u32 = 0xFF_AA_00;
+
+pub(crate) fn outline(id: u32, outline: &mut Option<u32>) {
+    if with(|ui| ui.ticked.contains(&id)) == Some(true) {
+        *outline = Some(PICKED);
+    }
+}
+
+pub(crate) fn untick_all() {
+    with(|ui| ui.ticked.clear());
+}
+
 pub(crate) fn receive_close() {
     with(|ui| {
         ui.view = None;
         ui.open = false;
+        ui.ticked.clear();
     });
 }
 
@@ -295,7 +314,7 @@ fn act(action: Action) -> Act {
 
 pub(crate) fn tick(host: &mut dyn ClientHost) {
     if OPEN_PACK.swap(false, std::sync::atomic::Ordering::Relaxed) {
-        let _ = host.send_payload_to_server(&mod_api::PayloadId("horizon_backpacks:open_backpack".into()), mod_api::PayloadBytes(Vec::new()));
+        let _ = host.send_payload_to_server(&mod_api::PayloadId("horizon_backpacks:open_backpack".into()), mod_api::PayloadBytes(vec![1]));
     }
     let Some((out, open)) = with(|ui| (std::mem::take(&mut ui.outbox), std::mem::take(&mut ui.want_open))) else { return };
     for a in &out {
@@ -349,18 +368,32 @@ fn shown<'a>(v: &'a View, query: &str) -> Vec<&'a Row> {
         .collect()
 }
 
-const PW: f32 = 300.0;
-const PH: f32 = 230.0;
+const SMALLEST: [f32; 2] = [300.0, 230.0];
+const LARGEST: [f32; 2] = [500.0, 330.0];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Lay {
+    o: [f32; 2],
+    w: f32,
+    h: f32,
+    list_w: f32,
+    button_w: f32,
+    button_h: f32,
+    rows: usize,
+}
+
+impl std::ops::Index<usize> for Lay {
+    type Output = f32;
+    fn index(&self, i: usize) -> &f32 {
+        &self.o[i]
+    }
+}
 const PANEL: u32 = 0xFFC6_C6C6;
 const LABEL: u32 = 0xFF40_4040;
 const DIM: u32 = 0xFF70_7070;
 const RED: u32 = 0xFFAA_0000;
-const ROWS: usize = 8;
 const ROW_H: f32 = 20.0;
 const LIST_TOP: f32 = 42.0;
-const LIST_W: f32 = 180.0;
-const BUTTON_W: f32 = 50.0;
-const BUTTON_H: f32 = 11.0;
 const GRID: usize = 9;
 const CELL: f32 = 20.0;
 
@@ -395,13 +428,24 @@ const BUTTONS: [(Option<Action>, &str); 26] = [
     (Some(Action::Secret), "Next mode"),
 ];
 
-fn origin(window: Rect) -> [f32; 2] {
-    let x = (window[0] + (window[2] - PW) / 2.0).floor();
-    let y = (window[1] + (window[3] - PH) / 2.0 + 9.0).floor().max(window[1] + 20.0);
-    [x, y]
+fn origin(window: Rect) -> Lay {
+    let w = (window[2] - 16.0).clamp(SMALLEST[0], LARGEST[0]).floor();
+    let h = (window[3] - 32.0).clamp(SMALLEST[1], LARGEST[1]).floor();
+    let x = (window[0] + (window[2] - w) / 2.0).floor();
+    let y = (window[1] + (window[3] - h) / 2.0 + 9.0).floor().max(window[1] + 20.0);
+    let button_w = (50.0 + (w - SMALLEST[0]) * 0.32).min(86.0).floor();
+    Lay {
+        o: [x, y],
+        w,
+        h,
+        list_w: w - 2.0 * button_w - 26.0,
+        button_w,
+        button_h: ((h - 74.0) / 14.0).floor().clamp(11.0, 16.0),
+        rows: ((h - 70.0) / ROW_H).floor() as usize,
+    }
 }
 
-fn at(o: [f32; 2], x: f32, y: f32, w: f32, h: f32) -> Rect {
+fn at(o: Lay, x: f32, y: f32, w: f32, h: f32) -> Rect {
     [o[0] + x, o[1] + y, w, h]
 }
 
@@ -409,37 +453,46 @@ fn inside(r: Rect, p: [f32; 2]) -> bool {
     p[0] >= r[0] && p[0] < r[0] + r[2] && p[1] >= r[1] && p[1] < r[1] + r[3]
 }
 
-fn tab_rect(o: [f32; 2], t: Tab) -> Rect {
+fn tab_rect(o: Lay, t: Tab) -> Rect {
     let all = tabs();
     let i = all.iter().position(|(k, _)| *k == t).unwrap_or(0) as f32;
-    let w = if all.len() > 3 { 68.0 } else { 88.0 };
+    let w = ((o.w - 8.0) / all.len() as f32 - 2.0).min(110.0).floor();
     at(o, 4.0 + (w + 2.0) * i, -19.0, w, 21.0)
 }
 
-fn search_rect(o: [f32; 2]) -> Rect {
-    at(o, 8.0, 24.0, LIST_W, 14.0)
+fn search_rect(o: Lay) -> Rect {
+    at(o, 8.0, 24.0, o.list_w, 14.0)
 }
 
-fn row_rect(o: [f32; 2], r: usize) -> Rect {
-    at(o, 8.0, LIST_TOP + ROW_H * r as f32, LIST_W - 6.0, ROW_H)
+fn row_rect(o: Lay, r: usize) -> Rect {
+    at(o, 8.0, LIST_TOP + ROW_H * r as f32, o.list_w - 6.0, ROW_H)
 }
 
-fn button_rect(o: [f32; 2], i: usize) -> Rect {
+fn button_rect(o: Lay, i: usize) -> Rect {
     let (col, row) = ((i % 2) as f32, (i / 2) as f32);
-    at(o, LIST_W + 14.0 + col * (BUTTON_W + 4.0), 24.0 + row * BUTTON_H, BUTTON_W, BUTTON_H)
+    at(o, o.list_w + 14.0 + col * (o.button_w + 4.0), 24.0 + row * o.button_h, o.button_w, o.button_h)
 }
 
-fn name_rect(o: [f32; 2]) -> Rect {
-    at(o, LIST_W + 14.0, 170.0, BUTTON_W * 2.0 + 4.0, 14.0)
+fn scan_rect(o: Lay) -> Rect {
+    at(o, o.list_w + 14.0, 9.0, o.button_w * 2.0 + 4.0, 12.0)
 }
 
-fn rename_rect(o: [f32; 2]) -> Rect {
-    at(o, LIST_W + 14.0, 186.0, BUTTON_W * 2.0 + 4.0, BUTTON_H)
+fn name_rect(o: Lay) -> Rect {
+    at(o, o.list_w + 14.0, 27.0 + 13.0 * o.button_h, o.button_w * 2.0 + 4.0, 14.0)
 }
 
-fn cell_rect(o: [f32; 2], i: usize) -> Rect {
+fn rename_rect(o: Lay) -> Rect {
+    at(o, o.list_w + 14.0, 43.0 + 13.0 * o.button_h, o.button_w * 2.0 + 4.0, o.button_h)
+}
+
+fn cell_step(o: Lay) -> f32 {
+    ((o.w - 12.0) / GRID as f32).floor()
+}
+
+fn cell_rect(o: Lay, i: usize) -> Rect {
     let (col, row) = ((i % GRID) as f32, (i / GRID) as f32);
-    at(o, 8.0 + 2.0 + col * (CELL + 12.0), 40.0 + row * (CELL + 14.0), CELL, CELL)
+    let step = cell_step(o);
+    at(o, 8.0 + ((step - CELL) / 2.0 - 4.0).max(2.0).floor() + col * step, 40.0 + row * (CELL + 14.0), CELL, CELL)
 }
 
 fn ticked_ids(ui: &Ui) -> Vec<u32> {
@@ -476,6 +529,10 @@ pub(crate) fn pressed(window: Rect, mouse: [f32; 2], button: i32) {
                     ui.field = Field::Search;
                     return;
                 }
+                if inside(scan_rect(o), mouse) {
+                    push(ui, Action::Scan);
+                    return;
+                }
                 if inside(name_rect(o), mouse) {
                     ui.field = Field::Name;
                     return;
@@ -487,7 +544,7 @@ pub(crate) fn pressed(window: Rect, mouse: [f32; 2], button: i32) {
                     return;
                 }
                 let list = shown(&v, &ui.query);
-                for r in 0..ROWS {
+                for r in 0..o.rows {
                     if inside(row_rect(o, r), mouse)
                         && let Some(row) = list.get(ui.top + r)
                     {
@@ -539,15 +596,15 @@ pub(crate) fn pressed(window: Rect, mouse: [f32; 2], button: i32) {
     });
 }
 
-fn slots_button(o: [f32; 2]) -> Rect {
+fn slots_button(o: Lay) -> Rect {
     at(o, 12.0, 146.0, 150.0, 18.0)
 }
 
-fn pack_button(o: [f32; 2]) -> Rect {
+fn pack_button(o: Lay) -> Rect {
     at(o, 12.0, 168.0, 73.0, 18.0)
 }
 
-fn ender_button(o: [f32; 2]) -> Rect {
+fn ender_button(o: Lay) -> Rect {
     at(o, 89.0, 168.0, 73.0, 18.0)
 }
 
@@ -576,10 +633,10 @@ pub(crate) fn scrolled(window: Rect, mouse: [f32; 2], by: f64) {
     let o = origin(window);
     with(|ui| {
         let Some(v) = ui.view.as_ref() else { return };
-        if ui.tab != Tab::Dolls || !inside(at(o, 0.0, LIST_TOP, LIST_W, ROW_H * ROWS as f32), mouse) || by == 0.0 {
+        if ui.tab != Tab::Dolls || !inside(at(o, 0.0, LIST_TOP, o.list_w + 8.0, ROW_H * o.rows as f32), mouse) || by == 0.0 {
             return;
         }
-        let max = shown(v, &ui.query).len().saturating_sub(ROWS);
+        let max = shown(v, &ui.query).len().saturating_sub(o.rows);
         ui.top = if by > 0.0 { ui.top.saturating_sub(2) } else { (ui.top + 2).min(max) };
     });
 }
@@ -630,7 +687,7 @@ fn panel(d: &mut dyn DrawContext, r: Rect) {
     d.fill([x + 3.0, y + 3.0, w - 6.0, h - 6.0], PANEL);
 }
 
-fn button(d: &mut dyn DrawContext, r: Rect, text: &str, hover: bool) {
+pub(crate) fn button(d: &mut dyn DrawContext, r: Rect, text: &str, hover: bool) {
     let [x, y, w, h] = r;
     d.fill(r, 0xFF00_0000);
     d.fill([x + 1.0, y + 1.0, w - 2.0, h - 2.0], if hover { 0xFFBE_C8FF } else { 0xFFAA_AAAA });
@@ -709,7 +766,7 @@ pub(crate) fn draw(host: &dyn ClientHost, d: &mut dyn DrawContext, window: Rect,
         panel(d, [tr[0], tr[1] + 2.0, tr[2], tr[3]]);
         d.fill([tr[0] + 3.0, tr[1] + 5.0, tr[2] - 6.0, tr[3] - 6.0], 0xFFA0_A0A0);
     }
-    panel(d, [o[0], o[1], PW, PH]);
+    panel(d, [o[0], o[1], o.w, o.h]);
     let cr = tab_rect(o, tab);
     panel(d, cr);
     d.fill([cr[0] + 3.0, cr[1] + 3.0, cr[2] - 6.0, cr[3]], PANEL);
@@ -727,8 +784,8 @@ pub(crate) fn draw(host: &dyn ClientHost, d: &mut dyn DrawContext, window: Rect,
             d.text(&format!("Every doll: {}   ticked: {picked}", v.rows.len()), [o[0] + 8.0, o[1] + 10.0], LABEL, false);
             field(d, search_rect(o), &query, "Search name, owner or place", fld == Field::Search);
             let list = shown(&v, &query);
-            let top = top.min(list.len().saturating_sub(ROWS));
-            for r in 0..ROWS {
+            let top = top.min(list.len().saturating_sub(o.rows));
+            for r in 0..o.rows {
                 let Some(row) = list.get(top + r) else { break };
                 let rr = row_rect(o, r);
                 let hover = inside(rr, mouse);
@@ -753,10 +810,13 @@ pub(crate) fn draw(host: &dyn ClientHost, d: &mut dyn DrawContext, window: Rect,
                 if row.hostile {
                     low.push_str(" · hostile");
                 }
+                if hover {
+                    tip = Some(vec![Text::literal(title(row)), Text::literal(format!("Owner: {}", row.owner)), Text::literal(low.clone())]);
+                }
                 let low = fit(d, &low, rr[2] - 32.0);
                 d.text(&low, [rr[0] + 30.0, rr[1] + 11.0], if row.ai_off || row.hostile { RED } else { DIM }, false);
             }
-            scrollbar(d, [o[0] + LIST_W + 3.0, o[1] + LIST_TOP, 4.0, ROW_H * ROWS as f32], top, list.len(), ROWS);
+            scrollbar(d, [o[0] + o.list_w + 3.0, o[1] + LIST_TOP, 4.0, ROW_H * o.rows as f32], top, list.len(), o.rows);
             if list.is_empty() {
                 d.text("No dolls found", [o[0] + 12.0, o[1] + LIST_TOP + 4.0], RED, false);
             }
@@ -765,6 +825,8 @@ pub(crate) fn draw(host: &dyn ClientHost, d: &mut dyn DrawContext, window: Rect,
                 let label = if *action == Some(Action::ToBack) && ON_BACK.load(std::sync::atomic::Ordering::Relaxed) { "Off my back" } else { label };
                 button(d, r, label, inside(r, mouse));
             }
+            let sr = scan_rect(o);
+            button(d, sr, "Scan for dolls", inside(sr, mouse));
             field(d, name_rect(o), &name, "A name for one doll", fld == Field::Name);
             let rr = rename_rect(o);
             button(d, rr, "Name the ticked doll", inside(rr, mouse));
@@ -779,7 +841,7 @@ pub(crate) fn draw(host: &dyn ClientHost, d: &mut dyn DrawContext, window: Rect,
                 slot(d, [r[0] - 1.0, r[1] - 1.0, r[2] + 2.0, r[3] + 2.0], hover);
                 icon(host, d, doll.item, [r[0] + 2.0, r[1] + 2.0]);
                 let short = doll.name.trim_end_matches(" Doll");
-                let label = fit(d, short, CELL + 10.0);
+                let label = fit(d, short, cell_step(o) - 2.0);
                 let w = d.text_width(&label);
                 d.text(&label, [(r[0] + (r[2] - w) / 2.0).floor(), r[1] + r[3] + 2.0], if hover { 0xFF20_20A0 } else { DIM }, false);
                 if hover {
@@ -834,9 +896,9 @@ pub(crate) fn draw(host: &dyn ClientHost, d: &mut dyn DrawContext, window: Rect,
         }
     }
     let bars = [
-        (204.0, if v.pe_max > 0 { f32::from(v.pe) / f32::from(v.pe_max) } else { 0.0 }, 0xFF40_70E0, format!("Heart {} / {} PE", v.pe, v.pe_max)),
+        (o.h - 26.0, if v.pe_max > 0 { f32::from(v.pe) / f32::from(v.pe_max) } else { 0.0 }, 0xFF40_70E0, format!("Heart {} / {} PE", v.pe, v.pe_max)),
         (
-            214.0,
+            o.h - 16.0,
             if v.fe_max > 0 { v.fe as f32 / v.fe_max as f32 } else { 0.0 },
             0xFFE0_3030,
             if v.fe_max > 0 { format!("Battery {} FE", short_fe(v.fe)) } else { "No battery".to_owned() },
@@ -850,10 +912,10 @@ pub(crate) fn draw(host: &dyn ClientHost, d: &mut dyn DrawContext, window: Rect,
     }
     let line = format!("{:.0} health", crate::tend::pool(0));
     let w = d.text_width(&line);
-    d.text(&line, [o[0] + PW - 10.0 - w, o[1] + 204.0], LABEL, false);
+    d.text(&line, [o[0] + o.w - 10.0 - w, o[1] + o.h - 26.0], LABEL, false);
     let phantom = if v.phantom { "Out with you" } else { "Hotbar: out" };
     let w = d.text_width(phantom);
-    d.text(phantom, [o[0] + PW - 10.0 - w, o[1] + 214.0], DIM, false);
+    d.text(phantom, [o[0] + o.w - 10.0 - w, o[1] + o.h - 16.0], DIM, false);
     if let Some(lines) = tip {
         let _ = d.gui_tooltip(&lines, mouse);
     }
@@ -894,6 +956,25 @@ mod tests {
         for (i, a) in ACTIONS.iter().enumerate() {
             assert_eq!(*a as usize, i);
         }
+    }
+
+    #[test]
+    fn the_panel_fits_any_window_and_nothing_overlaps() {
+        for (w, h) in [(320.0, 240.0), (427.0, 270.0), (458.0, 321.0), (640.0, 360.0), (1920.0, 1080.0)] {
+            let l = origin([0.0, 0.0, w, h]);
+            assert!(l[0] >= 0.0 && l[0] + l.w <= w, "{w}x{h}");
+            let last = button_rect(l, BUTTONS.len() - 1);
+            assert!(last[1] + last[3] <= name_rect(l)[1]);
+            assert!(last[0] + last[2] <= l[0] + l.w - 4.0);
+            assert!(name_rect(l)[1] + 14.0 <= rename_rect(l)[1]);
+            assert!(rename_rect(l)[1] + l.button_h <= l[1] + l.h - 26.0, "{w}x{h}");
+            assert!(row_rect(l, l.rows - 1)[1] + ROW_H <= l[1] + l.h - 26.0);
+            assert!(l.list_w + 8.0 < last[0] - l[0]);
+            let cell = cell_rect(l, GRID - 1);
+            assert!(cell[0] + CELL <= l[0] + l.w - 3.0);
+        }
+        let big = origin([0.0, 0.0, 458.0, 321.0]);
+        assert!(big.list_w >= 240.0 && big.button_w >= 84.0 && big.rows >= 10);
     }
 
     #[test]

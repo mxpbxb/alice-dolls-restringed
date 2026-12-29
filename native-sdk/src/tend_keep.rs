@@ -208,7 +208,7 @@ pub(crate) fn read_woken(world: &Path) -> HashSet<u128> {
         .collect()
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> bool {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> bool {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }

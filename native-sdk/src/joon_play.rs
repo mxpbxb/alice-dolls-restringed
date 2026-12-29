@@ -120,6 +120,11 @@ fn allowed(data: &DollData, doll: u32, player: u128, view: View) -> bool {
     }
 }
 
+/// Whether Joon `doll`'s screen is open to someone.
+pub(crate) fn shows(doll: u32) -> bool {
+    OPEN.lock().is_ok_and(|o| o.values().any(|p| p.doll == doll))
+}
+
 impl Mod {
     /// Joon `doll`'s screen `view` for `player`, if it is theirs to see.
     pub(crate) fn open_joon(&self, host: &mut dyn ServerHost, player: u128, doll: u32, view: View) {
@@ -325,7 +330,15 @@ impl Mod {
             }
             JoonAct::Stock if owner => {
                 OPEN.lock().ok().map(|mut o| o.remove(&player));
+                if crate::worn::carried(doll).is_some() {
+                    crate::worn::ask_stock(player, doll);
+                    return;
+                }
                 crate::PENDING.lock().ok().map(|mut p| p.push((player, doll)));
+                return;
+            }
+            JoonAct::Send { .. } if owner && crate::worn::carried(doll).is_some() => {
+                bar(host, player, format!("{} : put me down first, then I can go and see them", goals::JOON));
                 return;
             }
             JoonAct::Send { player: to } if owner => {
@@ -357,10 +370,10 @@ impl Mod {
         }
         if changed {
             trim(&mut data.trades);
-            if let Some(d) = crate::doll_of(host, doll) {
+            if let Some(d) = crate::doll_of(host, doll).filter(|_| crate::worn::carried(doll).is_none()) {
                 crate::remember(doll, d, &data);
             }
-            let _ = DOLL.set(host, holder, data);
+            let _ = crate::worn::save(host, holder, data);
             if let Some(p) = host.server_players().into_iter().find(|p| p.uuid == player) {
                 crate::player_sound(host, &p.dimension, "minecraft:ui.button.click", p.position, 0.3, 1.2);
             }

@@ -9,5 +9,6 @@
   "enchantment.alice_dolls_native.powerful.desc": "Danmaku hits harder, as Power does an arrow",
   "enchantment.alice_dolls_native.speedy": "Speedy Danmaku",
   "enchantment.alice_dolls_native.speedy.desc": "Danmaku travels at x2 regular speed at lv I and x3 at lv II (goheis; other casters lv I only)",
-  "key.alice_dolls_native.open_back": "Open storage doll on your back"
+  "key.alice_dolls_native.open_back": "Open what is on your back (doll first, sneak for the backpack)",
+  "key.alice_dolls_native.open_doll": "Open the doll on your back"
 }
