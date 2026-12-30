@@ -50,6 +50,6 @@ bindings = [{ name = "value", ty = "Option<mod_api::Screen>", value = "$value" }
 [[native.mixin]]
 id = "player-lean"
 kind = "HEAD"
-target = "horizon_client::game::native_mob_draw::Game::mod_entity_draw"
+target = "horizon_client::game::native_mob_draw::Game::mod_render_post"
 helper = "src/mixins/player_lean.rs"
 bindings = [{ name = "mob", ty = "&horizon_client::mobs::Mob", value = "mob" }, { name = "partial", ty = "f32", value = "partial" }]
