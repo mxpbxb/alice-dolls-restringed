@@ -55,7 +55,7 @@ pub(crate) const CASTERS: [&str; 22] = [
     "thkaguyamod:homing_amulet",
     "thkaguyamod:diffusion_amulet",
     "thkaguyamod:spiritual_strike_talisman",
-    "thkaguyamod:yuyuko_fan",
+    "lunatic:yuyuko_fan",
     "thkaguyamod:kappa_water_pistol",
     "arcadiandream:circle_shot",
     "arcadiandream:bubble_shot",

@@ -11,7 +11,7 @@
     { "id": "thkaguyamod:homing_amulet", "required": false },
     { "id": "thkaguyamod:diffusion_amulet", "required": false },
     { "id": "thkaguyamod:spiritual_strike_talisman", "required": false },
-    { "id": "thkaguyamod:yuyuko_fan", "required": false },
+    { "id": "lunatic:yuyuko_fan", "required": false },
     { "id": "thkaguyamod:kappa_water_pistol", "required": false },
     { "id": "arcadiandream:circle_shot", "required": false },
     { "id": "arcadiandream:bubble_shot", "required": false },
