@@ -2432,6 +2432,23 @@ mod nitori_tests {
     }
 }
 
+/// How the game lays over the player it draws now, from standing upright at their feet and facing
+/// ahead: moved by, then turned about an axis by degrees.
+pub type Lean = ([f32; 3], [f32; 3], f32);
+
+thread_local! {
+    static LEAN: std::cell::Cell<Option<Lean>> = const { std::cell::Cell::new(None) };
+}
+
+/// Told before the mods draw on a player (`mixins/player_lean.rs`).
+pub fn set_player_lean(lean: Option<Lean>) {
+    LEAN.with(|l| l.set(lean));
+}
+
+pub fn player_lean() -> Option<Lean> {
+    LEAN.with(std::cell::Cell::get)
+}
+
 #[cfg(test)]
 mod tree_tests {
     use super::*;

@@ -46,3 +46,10 @@ kind = "RETURN"
 target = "horizon_client::game::menu_screens::blockless_menu_screen"
 helper = "src/mixins/doll_menu_screen.rs"
 bindings = [{ name = "value", ty = "Option<mod_api::Screen>", value = "$value" }, { name = "menu", ty = "&str", value = "_menu" }]
+
+[[native.mixin]]
+id = "player-lean"
+kind = "HEAD"
+target = "horizon_client::game::native_mob_draw::Game::mod_entity_draw"
+helper = "src/mixins/player_lean.rs"
+bindings = [{ name = "mob", ty = "&horizon_client::mobs::Mob", value = "mob" }, { name = "partial", ty = "f32", value = "partial" }]

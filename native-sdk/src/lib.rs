@@ -7386,6 +7386,11 @@ impl Hooks for Mod {
         let Some(doll) = dolls.iter().flatten().next().copied() else { return };
         let grown = model::player_scale(host, event.player.id);
         event.draw.push();
+        // Swimming, gliding, spinning or asleep, the whole player lies over: so does the case.
+        if let Some((by, axis, degrees)) = goals::player_lean() {
+            event.draw.translate(by);
+            event.draw.rotate_about(axis, degrees, [0.0; 3]);
+        }
         event.draw.scale([grown; 3]);
         let pacified = CLIENT_WORN_PACIFIED.lock().ok().and_then(|p| p.get(event.who.name).copied()).unwrap_or(false);
         WORN_PACIFIER_NOW.store(pacified, std::sync::atomic::Ordering::Relaxed);
