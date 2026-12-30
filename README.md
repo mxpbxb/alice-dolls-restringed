@@ -161,11 +161,13 @@ A **Shulk Chip** goes in any doll. With one in, right-click her item in a slot o
 inventory, a chest, your ender chest) and her menu opens without putting her down: her storage, baubles, chips
 and void filter, and Joon's trades. The mode buttons there put her down in front of you in that mode, and
 sending Joon to someone puts her down, sends her off, and has her follow you once her visit is over.
-Yukari's gaps and Satori's search still need her out, or on your back. The chip has no recipe yet.
+Yukari's gaps and Satori's search still need her out, or on your back. It is made of an ender chest, purple dye,
+redstone and a diamond.
 
 An **Anchor Chip** goes in Nitori. With it in, wherever she is put on patrol is her anchor, with no anchor block:
 she builds from there, comes back to it, takes blocks out of a chest right beside or above that spot, and charges
-on a Doll Charger there. Another mode, then patrol again, moves it. It has no recipe yet either.
+on a Doll Charger there. Another mode, then patrol again, moves it. It is made of a Doll Anchor, light blue dye,
+redstone and an iron ingot.
 
 The last row of a doll's menu is nine chip slots for extension parts. For now they
 are mostly Nitori's, from Kappa Tech (0.12.0 or later): a **Remote Receiver**, so her owner can drive her with a

@@ -1,0 +1,6 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "category": "misc",
+  "ingredients": ["minecraft:ender_chest", "minecraft:purple_dye", "minecraft:redstone", "minecraft:diamond"],
+  "result": { "id": "alice_dolls:shulk_chip" }
+}

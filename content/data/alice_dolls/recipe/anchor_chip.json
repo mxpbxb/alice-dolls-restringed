@@ -1,0 +1,6 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "category": "misc",
+  "ingredients": ["alice_dolls:doll_anchor", "minecraft:light_blue_dye", "minecraft:redstone", "minecraft:iron_ingot"],
+  "result": { "id": "alice_dolls:anchor_chip" }
+}
