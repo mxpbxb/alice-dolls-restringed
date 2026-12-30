@@ -371,7 +371,7 @@ pub(crate) fn draw(_host: &dyn ClientHost, d: &mut dyn DrawContext, window: Rect
     }
     let (a, b) = match tab {
         Tab::Structures => (format!("She looks within {STRUCTURE_REACH} blocks, and stops"), "rather than make the server lag.".to_owned()),
-        Tab::Biomes => (format!("She looks as far as {BIOME_REACH} blocks, and stops"), "rather than make the server lag.".to_owned()),
+        Tab::Biomes => (format!("She looks as far as {BIOME_REACH} blocks,"), "a little at a time: far ones take a while.".to_owned()),
         Tab::Players if v.on_head => ("A closed third eye can't be read.".to_owned(), "Her answer comes in chat.".to_owned()),
         Tab::Players => ("Wear her on your back to read minds.".to_owned(), "A closed third eye can't be read.".to_owned()),
     };

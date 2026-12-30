@@ -31,6 +31,7 @@ mod horizonmatica;
 mod nitori;
 mod remote;
 mod possess;
+mod walk;
 mod worn;
 mod backs;
 mod pe;
