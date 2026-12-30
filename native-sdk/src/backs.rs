@@ -28,6 +28,19 @@ fn effect(host: &mut dyn ServerHost, player: u128, effect: &str, amplifier: i32,
     living.add_effect(host, &mod_api::ActiveEffect::new(key, ticks, amplifier, true, true, true));
 }
 
+/// Eirin's arrow has reached `player`: Regeneration, and one gold heart over any they have. A second
+/// arrow gives that heart back if it was lost, never another.
+pub fn arrowed(host: &mut dyn ServerHost, player: u128) {
+    let (ticks, level) = goals::EIRIN_ARROW_REGEN;
+    effect(host, player, "minecraft:regeneration", level, ticks);
+    let Some(living) = host.player(player).and_then(|p| host.living(p.entity())) else { return };
+    let Some(id) = mod_api::Identifier::parse_namespaced("alice_dolls:eirin_gold") else { return };
+    let gold = mod_api::AttributeModifier::new(id, f64::from(goals::EIRIN_ARROW_GOLD), mod_api::AttributeOperation::AddValue);
+    let _ = living.replace_attribute_modifier(host, "minecraft:max_absorption", gold, mod_api::ModifierLifetime::Transient);
+    let has = living.absorption(host).unwrap_or(0.0);
+    let _ = living.set_absorption(host, has + goals::EIRIN_ARROW_GOLD);
+}
+
 fn any(dolls: &[&'static Doll], names: &[&str]) -> bool {
     dolls.iter().any(|d| names.contains(&d.name))
 }

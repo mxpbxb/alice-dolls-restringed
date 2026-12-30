@@ -903,9 +903,11 @@ pub static PLAYER_HITS: Mutex<Vec<(u32, u128, f32)>> = Mutex::new(Vec::new());
 pub const EIRIN_HEAL: f32 = 5.0;
 /// How often Eirin heals her owner while they are hurt: every thirty seconds.
 pub const EIRIN_OWNER_EVERY: i64 = 600;
-/// What her healing arrow brings, how often she looses one at her owner, how much they must be
+/// The Regeneration her arrow brings, in ticks (II heals a point every 25: four hearts in ten
+/// seconds) and level, and the gold heart on top of any others; how often she looses one at her owner, how much they must be
 /// missing for it, and ticks to draw it.
-pub const EIRIN_ARROW_HEAL: f32 = 8.0;
+pub const EIRIN_ARROW_REGEN: (i32, i32) = (200, 1);
+pub const EIRIN_ARROW_GOLD: f32 = 2.0;
 pub const EIRIN_ARROW_EVERY: i64 = 1200;
 pub const EIRIN_ARROW_FROM: f32 = 6.0;
 pub const EIRIN_ARROW_DRAW: i32 = 20;
@@ -949,6 +951,19 @@ pub fn heal_player(player: u128, amount: f32) {
     if let Ok(mut h) = PLAYER_HEALS.lock() {
         h.push((player, amount));
     }
+}
+
+/// Players one of Eirin's arrows has reached.
+static PLAYER_ARROWS: Mutex<Vec<u128>> = Mutex::new(Vec::new());
+
+pub fn arrow_player(player: u128) {
+    if let Ok(mut a) = PLAYER_ARROWS.lock() {
+        a.push(player);
+    }
+}
+
+pub fn take_player_arrows() -> Vec<u128> {
+    PLAYER_ARROWS.lock().map(|mut a| std::mem::take(&mut *a)).unwrap_or_default()
 }
 
 pub fn take_player_heals() -> Vec<(u128, f32)> {

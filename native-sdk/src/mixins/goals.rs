@@ -2733,7 +2733,7 @@ impl Goal for Snipe {
 /// Eirin's red star in flight: it homes in on whom it heals, and touches nothing else.
 #[derive(Clone, Debug)]
 struct Star {
-    /// Her healing arrow, not a star.
+    /// Her arrow of regeneration, not a star.
     arrow: bool,
     at: [f64; 3],
     mark: Mark,
@@ -2752,7 +2752,7 @@ const MEDIC_PATIENCE: i32 = 200;
 
 /// Eirin heals with a red star that heals [`EIRIN_HEAL`] where it lands: her owner every thirty
 /// seconds while they are hurt, and the hurt dolls of her owner's, which she walks up to. At an owner
-/// badly enough hurt she also looses a healing arrow, once a minute.
+/// badly enough hurt she also looses an arrow of regeneration, once a minute.
 #[derive(Clone, Debug, Default)]
 struct Medic {
     arrow_due: i64,
@@ -2843,11 +2843,12 @@ impl Medic {
             Some((_, aim)) => {
                 let d = [aim[0] - star.at[0], aim[1] - star.at[1], aim[2] - star.at[2]];
                 let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-                let (speed, heal) = if star.arrow { (ARROW_SPEED, EIRIN_ARROW_HEAL) } else { (STAR_SPEED, EIRIN_HEAL) };
+                let speed = if star.arrow { ARROW_SPEED } else { STAR_SPEED };
                 if len <= speed + 0.5 {
                     match star.mark {
-                        Mark::Mob(id) => heal_doll(id, heal),
-                        Mark::Player(p) => heal_player(p, heal),
+                        Mark::Mob(id) => heal_doll(id, EIRIN_HEAL),
+                        Mark::Player(p) if star.arrow => arrow_player(p),
+                        Mark::Player(p) => heal_player(p, EIRIN_HEAL),
                     }
                     cx.events.push(MobEvent::ParticleAt { kind: "happy_villager", at: aim, velocity: [0.0; 3] });
                     cx.events.push(MobEvent::Sound("entity.player.levelup", aim, 0.4, 1.8));
@@ -2856,7 +2857,7 @@ impl Medic {
                     for c in 0..3 {
                         star.at[c] += d[c] / len * speed;
                     }
-                    cx.events.push(MobEvent::ParticleColored { at: star.at, color: [1.0, 0.2, 0.25] });
+                    cx.events.push(MobEvent::ParticleColored { at: star.at, color: if star.arrow { [0.8, 0.36, 0.67] } else { [1.0, 0.2, 0.25] } });
                     false
                 }
             }

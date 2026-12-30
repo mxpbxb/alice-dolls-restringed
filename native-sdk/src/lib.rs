@@ -6253,12 +6253,12 @@ impl Hooks for Mod {
         // across the middle of the light shot so it glows across its width and runs its length.
         let mut ribbons: Vec<([f64; 3], [f64; 3], [(f64, [u8; 4]); 2])> =
             beams.into_iter().map(|(from, to)| (from, to, [(0.4, [255, 220, 70, 170]), (0.16, [255, 255, 255, 240])])).collect();
-        // Eirin's healing arrow: a short red one, white within.
+        // Eirin's arrow of regeneration: a short one in that potion's pink, white within.
         ribbons.extend(shots.iter().filter(|s| s.0 == 5).map(|(_, at, was)| {
             let head = [0, 1, 2].map(|i| was[i] + (at[i] - was[i]) * partial);
             let d = [0, 1, 2].map(|i| at[i] - was[i]);
             let n = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-6);
-            ([0, 1, 2].map(|i| head[i] - d[i] / n * 1.1), head, [(0.2, [255, 60, 90, 200]), (0.07, [255, 255, 255, 255])])
+            ([0, 1, 2].map(|i| head[i] - d[i] / n * 1.1), head, [(0.2, [225, 100, 190, 210]), (0.07, [255, 255, 255, 255])])
         }));
         for (from, to, colours) in ribbons {
             let v = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
@@ -7140,6 +7140,9 @@ impl Hooks for Mod {
             {
                 living.heal(host, amount);
             }
+        }
+        for player in goals::take_player_arrows() {
+            backs::arrowed(host, player);
         }
         // The blows dolls struck at players who hurt them or their owner: the doll is the attacker.
         // Done in the dolls' own ticks if their level isn't the one in place.
