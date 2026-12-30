@@ -402,10 +402,29 @@ fn wearing(host: &dyn ClientHost) -> Option<(u32, [f64; 3])> {
     Some((e.id(), e.position(host)?))
 }
 
+/// What a mob, an animal or a doll isn't. A client can't ask whether anything but its own player is
+/// living, so this goes by the kind.
+const LIFELESS: [&str; 41] = [
+    "area_effect_cloud", "armor_stand", "arrow", "spectral_arrow", "breeze_wind_charge", "wind_charge", "block_display",
+    "item_display", "text_display", "dragon_fireball", "egg", "end_crystal", "ender_pearl", "evoker_fangs",
+    "experience_bottle", "experience_orb", "eye_of_ender", "falling_block", "fireball", "small_fireball",
+    "firework_rocket", "fishing_bobber", "glow_item_frame", "item_frame", "interaction", "item", "leash_knot",
+    "lightning_bolt", "llama_spit", "marker", "ominous_item_spawner", "painting", "potion", "splash_potion",
+    "lingering_potion", "shulker_bullet", "snowball", "tnt", "trident", "wither_skull", "minecart",
+];
+
+/// Whether an entity of this kind is alive.
+fn alive(kind: &str) -> bool {
+    let (space, path) = kind.split_once(':').unwrap_or(("minecraft", kind));
+    !(LIFELESS.contains(&path)
+        || ["_minecart", "_boat", "_raft", "_bullet"].iter().any(|end| path.ends_with(end))
+        || matches!(space, "lunatic" | "horizon_magic_brooms"))
+}
+
 /// A mob or player near the one wearing her: outlined white, as by a spectral arrow, on their
 /// screen alone.
 pub(crate) fn outline(host: &dyn ClientHost, entity_id: u32, kind: &str, outline: &mut Option<u32>) {
-    if outline.is_some() || kind == "minecraft:armor_stand" {
+    if outline.is_some() || !alive(kind) {
         return;
     }
     let Some((me, at)) = wearing(host) else { return };
@@ -413,9 +432,6 @@ pub(crate) fn outline(host: &dyn ClientHost, entity_id: u32, kind: &str, outline
         return;
     }
     let Some(e) = host.entity(entity_id) else { return };
-    if host.living(e).is_none() {
-        return;
-    }
     let Some(p) = e.position(host) else { return };
     let d2 = (p[0] - at[0]).powi(2) + (p[1] - at[1]).powi(2) + (p[2] - at[2]).powi(2);
     if d2 <= SEE * SEE {
@@ -426,6 +442,16 @@ pub(crate) fn outline(host: &dyn ClientHost, entity_id: u32, kind: &str, outline
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mobs_are_told_from_things() {
+        for kind in ["minecraft:zombie", "minecraft:cow", "minecraft:player", "thmobs:cirno", "arcadiandream:fairy", "alice_dolls:doll"] {
+            assert!(alive(kind), "{kind}");
+        }
+        for kind in ["minecraft:item", "minecraft:oak_boat", "minecraft:chest_minecart", "arcadiandream:star_bullet", "lunatic:gourd_flail", "minecraft:armor_stand"] {
+            assert!(!alive(kind), "{kind}");
+        }
+    }
 
     #[test]
     fn the_search_finds_by_id_or_name_and_puts_a_whole_id_first() {
