@@ -29,6 +29,9 @@ const ALICE_TAG: &str = "lunatic.character.Alice_Margatroid";
 const ALL_TAG: &str = "lunatic.all_characters";
 const AWAKE_TAG: &str = "gensokyo_flight.heart_awake";
 const PE_LEVEL_TAG: &str = "gensokyo_flight.pe_level.";
+/// Lunatic's `/lunatic recharge off` and `cost off`.
+const NO_RECHARGE_TAG: &str = "lunatic.no_recharge";
+const NO_COST_TAG: &str = "lunatic.no_cost";
 const PE_COST_TAG: &str = "gensokyo_flight.pe_cost.";
 
 pub(crate) const LIFE: u64 = 60 * 20;
@@ -203,8 +206,9 @@ fn call(host: &mut dyn ServerHost, p: &PlayerView, tags: &[String], now: u64) ->
     }
     let Some(id) = came else { return false };
     goals::set_summoned(id, true);
-    let gift = pe_of(tags) >= PE_COST;
-    if gift && let Some(pl) = host.player(p.uuid) {
+    let free = tags.iter().any(|t| t == NO_COST_TAG);
+    let gift = free || pe_of(tags) >= PE_COST;
+    if gift && !free && let Some(pl) = host.player(p.uuid) {
         let _ = pl.entity().add_tag(host, &format!("{PE_COST_TAG}{}", PE_COST * 10));
     }
     let out = Out { id, doll: name, dimension: p.dimension.clone(), ends: now + LIFE, seen: now, gift };
@@ -246,6 +250,7 @@ pub(crate) fn server_tick(host: &mut dyn ServerHost) {
         retag(host, p.uuid, &tags, ASK_TAG, false);
         retag(host, p.uuid, &tags, WHEN_TAG, false);
         let mut c = caller(p.uuid);
+        let rested = tags.iter().any(|t| t == NO_RECHARGE_TAG);
         if let Some(o) = c.out.clone() {
             let over = now >= o.ends || p.dimension != o.dimension || p.health <= 0.0 || p.game_mode == 3;
             if over || now > o.seen + LOST_AFTER {
@@ -265,7 +270,7 @@ pub(crate) fn server_tick(host: &mut dyn ServerHost) {
             host.action_bar(p.uuid, Text::literal(format!("The phantom {} is called back; the next in {} s", o.doll, RECALL_REST / 20)));
             c = caller(p.uuid);
         }
-        if asked && c.out.is_none() && now >= c.ready_at {
+        if asked && c.out.is_none() && (rested || now >= c.ready_at) {
             c.asked_until = now + TRY_FOR;
         }
         if c.asked_until > 0 && c.out.is_none() {
@@ -286,7 +291,7 @@ pub(crate) fn server_tick(host: &mut dyn ServerHost) {
             };
             host.action_bar(p.uuid, Text::literal(text));
         }
-        let ready = c.out.is_none() && c.asked_until == 0 && now >= c.ready_at;
+        let ready = c.out.is_none() && c.asked_until == 0 && (rested || now >= c.ready_at);
         retag(host, p.uuid, &tags, READY_TAG, ready);
         if now % 20 == 0
             && let Some(o) = c.out.as_ref().filter(|o| o.gift)
