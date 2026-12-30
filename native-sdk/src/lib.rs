@@ -2114,6 +2114,11 @@ fn favour_level(favour: u32) -> (u32, u32, u32) {
     }
 }
 
+/// The points that make `level`.
+pub(crate) fn favour_for(level: u32) -> u32 {
+    (0..level).fold(0, |all: u32, l| all.saturating_add(favour_step(l)))
+}
+
 pub(crate) const PACIFIER_ITEM: &str = goals::PACIFIER;
 /// Its flat picture, drawn on a doll's mouth.
 pub(crate) const PACIFIER_SPRITE: &str = "alice_dolls:entity/pacifier";
@@ -5352,7 +5357,7 @@ fn spawn_doll(
         ..DollData::default()
     };
     setup(&mut data);
-    goals::set_level(id, favour_level(favour).0);
+    goals::set_level(id, favour_level(data.favour).0);
     if data.standby_at.is_some() {
         goals::set_standby_at(id, data.standby_at);
     }

@@ -4,7 +4,8 @@
 //! is sent back at once, and then the next takes [`RECALL_REST`]. She has no menu, takes no orders,
 //! picks nothing up and isn't saved.
 //!
-//! With heart PE to spare ([`PE_COST`]) her caller also has, while she is out, the first effect
+//! She comes a love level higher for every [`PE_A_LEVEL`] PE in her caller's heart, which stay
+//! there. With heart PE to spare ([`PE_COST`]) her caller also has, while she is out, the first effect
 //! that doll gives on the back, always at level I (Satori's sight whole). And while Alice holds the
 //! book all her dolls hit harder, more so with her heart awake.
 
@@ -41,6 +42,9 @@ pub(crate) const REST: u64 = 30 * 20;
 pub(crate) const RECALL_REST: u64 = 45 * 20;
 const RECALL_AFTER: u64 = 30;
 pub(crate) const PE_COST: i32 = 3;
+/// Her love level: one for each of these in the heart, and no more than a big heart holds.
+const PE_A_LEVEL: i32 = 3;
+const MOST_LEVELS: i32 = 15;
 /// A call is tried this long before it is given up (her level may not be in place yet).
 const TRY_FOR: u64 = 40;
 /// Not ticked for this long, she is gone.
@@ -165,6 +169,11 @@ pub(crate) fn harm_of(tags: &[String], book: bool) -> f32 {
     }
 }
 
+/// The love level she comes at with `pe` in her caller's heart.
+fn level_with(pe: i32) -> u32 {
+    (pe / PE_A_LEVEL).clamp(0, MOST_LEVELS) as u32
+}
+
 fn pe_of(tags: &[String]) -> i32 {
     tags.iter().find_map(|t| t.strip_prefix(PE_LEVEL_TAG)?.parse().ok()).unwrap_or(0)
 }
@@ -186,6 +195,7 @@ fn call(host: &mut dyn ServerHost, p: &PlayerView, tags: &[String], now: u64) ->
     let turn = f64::from(p.yaw).to_radians();
     let spots: [[f64; 2]; 4] = [[1.2, 0.0], [-1.2, 0.0], [0.0, 1.2], [0.0, 0.0]];
     let mut came = None;
+    let level = level_with(pe_of(tags));
     for [side, ahead] in spots {
         let at = [
             p.position[0] - turn.cos() * side - turn.sin() * ahead,
@@ -199,6 +209,7 @@ fn call(host: &mut dyn ServerHost, p: &PlayerView, tags: &[String], now: u64) ->
             d.anchor = None;
             d.standby_at = None;
             d.chat_level = 0;
+            d.favour = crate::favour_for(level);
         });
         if came.is_some() {
             break;
@@ -214,7 +225,7 @@ fn call(host: &mut dyn ServerHost, p: &PlayerView, tags: &[String], now: u64) ->
     let out = Out { id, doll: name, dimension: p.dimension.clone(), ends: now + LIFE, seen: now, gift };
     callers().insert(p.uuid, Caller { out: Some(out), ready_at: u64::MAX, asked_until: 0 });
     let with = if gift { format!(", {} ({PE_COST} PE)", effect_name(name)) } else { String::new() };
-    host.action_bar(p.uuid, Text::literal(format!("Phantom {name} for {} s{with}", LIFE / 20)));
+    host.action_bar(p.uuid, Text::literal(format!("Phantom {name}, level {level}, for {} s{with}", LIFE / 20)));
     sound(host, p, "minecraft:entity.illusioner.mirror_move", 1.2);
     true
 }
@@ -339,6 +350,24 @@ pub(crate) fn stopping(host: &mut dyn ServerHost) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_of_the_pool_is_a_doll_and_comes_as_often() {
+        let mut came = [0u32; POOL.len()];
+        for _ in 0..90_000 {
+            came[(crate::new_tag() % POOL.len() as u64) as usize] += 1;
+        }
+        assert!(POOL.iter().all(|n| crate::doll_named(n).is_some()));
+        assert!(came.iter().all(|n| (9_400..=10_600).contains(n)), "{came:?}");
+    }
+
+    #[test]
+    fn three_pe_make_a_level() {
+        assert_eq!([0, 2, 3, 5, 6, 31, 999].map(level_with), [0, 0, 1, 1, 2, 10, 15]);
+        for level in 0..=15 {
+            assert_eq!(crate::favour_level(crate::favour_for(level)), (level, 0, crate::favour_step(level)));
+        }
+    }
 
     #[test]
     fn a_phantom_gives_only_her_first_effect_at_level_one() {
