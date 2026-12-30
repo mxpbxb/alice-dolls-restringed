@@ -351,7 +351,7 @@ static DOLLS: [Doll; 24] = [
         name: goals::PATCHOULI,
         item: "alice_dolls:patchouli_doll",
         sprite: "alice_dolls:entity/patchouli",
-        held: "minecraft:book",
+        held: "lunatic:patchouli_grimoire",
         slots: EXTRA_SLOTS,
         look: model::Look::Boxes(&model::PATCHOULI),
     },
@@ -359,7 +359,7 @@ static DOLLS: [Doll; 24] = [
         name: goals::ALICE,
         item: "alice_dolls:alice_doll",
         sprite: "alice_dolls:entity/alice",
-        held: "",
+        held: "lunatic:alice_grimoire",
         slots: EXTRA_SLOTS,
         look: model::Look::Boxes(&model::ALICE),
     },
@@ -377,7 +377,7 @@ static DOLLS: [Doll; 24] = [
         name: goals::EIRIN,
         item: "alice_dolls:eirin_doll",
         sprite: "alice_dolls:entity/eirin",
-        held: "",
+        held: "lunatic:eirin_longbow",
         slots: EXTRA_SLOTS,
         look: model::Look::Boxes(&model::EIRIN),
     },
@@ -1133,6 +1133,7 @@ fn known(id: u32) -> Option<Known> {
 }
 
 fn forget(id: u32) -> Option<Known> {
+    goals::set_pull(id, false);
     LATER.lock().ok().map(|mut l| l.remove(&id));
     SEEN.lock().ok().map(|mut s| s.remove(&id));
     TAGS.lock().ok().map(|mut t| t.remove(&id));
@@ -3020,12 +3021,21 @@ fn with_fx<R>(f: impl FnOnce(&net::Fx, Duration) -> R) -> Option<R> {
 /// How far through its swing doll `id` is, 0 to 1: by the server's word, else this process's own.
 pub(crate) fn swing_of(id: u32) -> f32 {
     with_fx(|fx, age| {
-        fx.swings.iter().find(|s| s.0 == id).map_or(0.0, |s| {
+        fx.swings.iter().find(|s| s.0 == id && s.1 < goals::PULL_MARK).map_or(0.0, |s| {
             let p = s.1 + age.as_secs_f32() / 0.3;
             if p >= 1.0 { 0.0 } else { p }
         })
     })
     .unwrap_or_else(|| goals::swing_progress(id))
+}
+
+/// How far doll `id` has drawn her bow, 0 to 1, while she does: by the server's word, as `swing_of`.
+pub(crate) fn pull_shown(id: u32) -> Option<f32> {
+    with_fx(|fx, age| {
+        let s = fx.swings.iter().find(|s| s.0 == id && s.1 >= goals::PULL_MARK)?;
+        Some((s.1 - goals::PULL_MARK + age.as_secs_f32()).min(1.0))
+    })
+    .unwrap_or_else(|| goals::pull_of(id))
 }
 
 fn riding_shown(id: u32) -> bool {
@@ -3068,6 +3078,9 @@ const QUARRY_FAVOUR: u32 = 5;
 const PRIZE_FAVOUR: u32 = 10;
 
 /// The tag Yukari Gaps reads to know a Yukari Doll's owner: they alone use her as a gap.
+/// Before the owner's UUID, on every doll that is theirs.
+const OF_TAG: &str = "alice_dolls.of.";
+
 fn owner_tag(owner: u128) -> String {
     format!("alice_dolls.owner.{owner:032x}")
 }
@@ -6238,14 +6251,23 @@ impl Hooks for Mod {
         }
         // Marisa's beam: a ribbon turned to the camera, a yellow glow round a white core, cut
         // across the middle of the light shot so it glows across its width and runs its length.
-        for (from, to) in beams {
+        let mut ribbons: Vec<([f64; 3], [f64; 3], [(f64, [u8; 4]); 2])> =
+            beams.into_iter().map(|(from, to)| (from, to, [(0.4, [255, 220, 70, 170]), (0.16, [255, 255, 255, 240])])).collect();
+        // Eirin's healing arrow: a short red one, white within.
+        ribbons.extend(shots.iter().filter(|s| s.0 == 5).map(|(_, at, was)| {
+            let head = [0, 1, 2].map(|i| was[i] + (at[i] - was[i]) * partial);
+            let d = [0, 1, 2].map(|i| at[i] - was[i]);
+            let n = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-6);
+            ([0, 1, 2].map(|i| head[i] - d[i] / n * 1.1), head, [(0.2, [255, 60, 90, 200]), (0.07, [255, 255, 255, 255])])
+        }));
+        for (from, to, colours) in ribbons {
             let v = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
             let side = [v[1] * forward[2] - v[2] * forward[1], v[2] * forward[0] - v[0] * forward[2], v[0] * forward[1] - v[1] * forward[0]];
             let n = (side[0] * side[0] + side[1] * side[1] + side[2] * side[2]).sqrt();
             if n < 1e-6 {
                 continue;
             }
-            for (half, rgba) in [(0.4, [255u8, 220, 70, 170]), (0.16, [255, 255, 255, 240])] {
+            for (half, rgba) in colours {
                 let s = side.map(|c| c / n * half);
                 let a = [-s[0], -s[1], -s[2]];
                 let b = [v[0] - s[0], v[1] - s[1], v[2] - s[2]];
@@ -6257,6 +6279,9 @@ impl Hooks for Mod {
             }
         }
         for (kind, at, was) in shots {
+            if kind == 5 {
+                continue;
+            }
             let centre = [0, 1, 2].map(|i| was[i] + (at[i] - was[i]) * partial);
             // Touhou Items Mod's own danmaku: Marisa's a yellow star-light, Reimu's a red talisman.
             // Patchouli's orb: a big violet glow round a white core.
@@ -6265,6 +6290,12 @@ impl Hooks for Mod {
                 &[
                     ("light", [0.0, 0.0, 8.0, 16.0], 0.5, [255, 60, 70, 150]),
                     ("star_shot", [0.0, 0.0, 16.0, 16.0], 0.3, [255, 60, 70, 255]),
+                ]
+            } else if kind == 4 {
+                // Aya's: a small green one in its glow.
+                &[
+                    ("light", [0.0, 0.0, 8.0, 16.0], 0.38, [70, 230, 110, 170]),
+                    ("small", [6.0, 0.0, 8.0, 16.0], 0.2, [190, 255, 200, 255]),
                 ]
             } else if kind == 2 {
                 &[
@@ -7895,6 +7926,17 @@ impl Hooks for Mod {
         if due {
             self.use_points(host, id, &mut data);
             self.void_filtered(host, id, &mut data);
+            // Every doll wears one for Touhou Items, whose danmaku flies through its owner's own.
+            let of = if data.owner == 0 || data.hostile || tend::is_clone(id) { String::new() } else { format!("{OF_TAG}{:032x}", data.owner) };
+            if let Some(e) = host.entity(id) {
+                let tags = e.tags(host).unwrap_or_default();
+                for old in tags.iter().filter(|t| t.starts_with(OF_TAG) && **t != of) {
+                    e.remove_tag(host, old);
+                }
+                if !of.is_empty() && !tags.contains(&of) {
+                    e.add_tag(host, &of);
+                }
+            }
             // Yukari wears her owner's tag for Yukari Gaps to know them by.
             if known(id).is_some_and(|k| k.doll.name == goals::YUKARI) {
                 let tag = owner_tag(data.owner);
@@ -8086,6 +8128,27 @@ impl Hooks for Mod {
 
     fn living_incoming_damage(&self, _: &mut dyn LevelRandomHost, event: &mut LivingIncomingDamageEvent<'_>) -> Flow {
         if possess::damage(event.entity, event.source.damage_type, event.container.new_damage(), event.source.causing) {
+            return Flow::Cancel;
+        }
+        // Their owner's danmaku, spells and shots do a doll no harm: only their own hand does.
+        if event.kind == KIND
+            && !goals::by_hand(event.source.damage_type)
+            && let (Ok(victim), Ok(by)) = (u32::try_from(event.entity), u32::try_from(event.source.causing))
+            && let Some(by) = PLAYER_IDS.lock().ok().and_then(|ids| ids.get(&by).copied())
+            && !goals::is_hostile(victim)
+            && !tend::is_clone(victim)
+            && known(victim).is_some_and(|k| k.owner == by)
+        {
+            return Flow::Cancel;
+        }
+        // A phantom Eirin's arrow does nothing to her caller or their dolls.
+        if event.source.direct != event.source.causing
+            && let (Ok(victim), Ok(by)) = (u32::try_from(event.entity), u32::try_from(event.source.causing))
+            && summons::is(by)
+            && let Some(k) = known(by)
+            && (known(victim).is_some_and(|v| v.owner == k.owner)
+                || PLAYER_IDS.lock().is_ok_and(|ids| ids.get(&victim) == Some(&k.owner)))
+        {
             return Flow::Cancel;
         }
         // A phantom clone strikes half as hard as her doll.

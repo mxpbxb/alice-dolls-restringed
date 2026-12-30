@@ -113,6 +113,20 @@ pub const SEARCH_HEIGHT: f64 = 8.0;
 /// A stone sword's hit (the original's `attackStrength` was 2), and the 9.0 its squared reach is
 /// compared with.
 pub const ATTACK_STRENGTH: f32 = 5.0;
+/// The punch of a doll with nothing to strike with.
+pub const PUNCH: f32 = 2.0;
+
+/// What a doll of `kind` strikes with when it stands up for someone: a tool's blow, or a punch.
+pub fn blow_of(kind: Option<Kind>) -> f32 {
+    if matches!(
+        kind,
+        Some(Kind::Ooedo | Kind::London | Kind::Russia | Kind::Wakasagi | Kind::GrandGuignol | Kind::Eirin | Kind::Nitori)
+    ) {
+        PUNCH
+    } else {
+        ATTACK_STRENGTH
+    }
+}
 pub const REACH_SQR: f64 = 6.25;
 /// How far a fighting doll strikes: seven blocks across.
 pub const ATTACK_REACH_SQR: f64 = 49.0;
@@ -436,6 +450,11 @@ pub const FOODS: [(&str, f32); 34] = [
 
 pub fn food_heal(item: &str) -> Option<f32> {
     FOODS.iter().find(|(f, _)| *f == item).map(|(_, h)| *h)
+}
+
+/// The harm of `kind` is a blow by hand: the only harm of its own owner's a doll takes.
+pub fn by_hand(kind: &str) -> bool {
+    matches!(kind.strip_prefix("minecraft:").unwrap_or(kind), "player_attack" | "mace_smash" | "spear")
 }
 
 /// Dolls that ate since the last call, where, how much the food heals, and whether it earns love,
@@ -884,6 +903,12 @@ pub static PLAYER_HITS: Mutex<Vec<(u32, u128, f32)>> = Mutex::new(Vec::new());
 pub const EIRIN_HEAL: f32 = 5.0;
 /// How often Eirin heals her owner while they are hurt: every thirty seconds.
 pub const EIRIN_OWNER_EVERY: i64 = 600;
+/// What her healing arrow brings, how often she looses one at her owner, how much they must be
+/// missing for it, and ticks to draw it.
+pub const EIRIN_ARROW_HEAL: f32 = 8.0;
+pub const EIRIN_ARROW_EVERY: i64 = 1200;
+pub const EIRIN_ARROW_FROM: f32 = 6.0;
+pub const EIRIN_ARROW_DRAW: i32 = 20;
 /// How often she heals one of her owner's other dolls.
 pub const EIRIN_DOLL_EVERY: i64 = 100;
 
@@ -978,11 +1003,14 @@ pub fn mark_swing(id: u32) {
 
 /// Every doll swinging now, and how far through: the api crate sends these to the other players.
 pub fn swings() -> Vec<(u32, f32)> {
-    let Ok(swings) = SWINGS.lock() else { return Vec::new() };
+    let pulls: Vec<u32> = PULLS.lock().map(|p| p.keys().copied().collect()).unwrap_or_default();
+    let pulls: Vec<(u32, f32)> = pulls.into_iter().filter_map(|id| Some((id, PULL_MARK + pull_of(id)?))).collect();
+    let Ok(swings) = SWINGS.lock() else { return pulls };
     swings
         .iter()
         .map(|(&id, start)| (id, start.elapsed().as_secs_f32() / SWING_SECONDS))
         .filter(|&(_, t)| t < 1.0)
+        .chain(pulls)
         .collect()
 }
 
@@ -1155,6 +1183,65 @@ pub const GUST_REACH: f64 = 6.0;
 pub const GUST_EVERY: i32 = 60;
 pub const GUST_DAMAGE: f32 = 5.0;
 pub const GUST_THROW: f64 = 1.3;
+/// The danmaku her gust carries: how many a wave, waves, ticks between them, how fast and how long
+/// they fly. They are only seen: the gust itself does the harm.
+pub const GUST_SHOTS: i32 = 7;
+pub const GUST_WAVES: i32 = 3;
+pub const GUST_WAVE_EVERY: i32 = 4;
+pub const GUST_SHOT_SPEED: f64 = 0.55;
+pub const GUST_SHOT_LIFE: i32 = 22;
+
+/// Which way each of a wave's shots flies from one facing `ahead`: a fan as wide as the gust, every
+/// other wave between the last one's.
+pub fn gust_fan(ahead: [f64; 2], wave: i32) -> Vec<[f64; 2]> {
+    let step = std::f64::consts::FRAC_PI_2 / f64::from(GUST_SHOTS);
+    (0..GUST_SHOTS)
+        .map(|i| {
+            let a = (f64::from(i - GUST_SHOTS / 2) + if wave % 2 == 1 { 0.5 } else { 0.0 }) * step;
+            let (s, c) = a.sin_cos();
+            [ahead[0] * c - ahead[1] * s, ahead[1] * c + ahead[0] * s]
+        })
+        .collect()
+}
+
+/// A phantom Eirin's bow, a skeleton's: how near she comes, ticks to draw it, ticks before the next,
+/// its arrow's harm for each block a tick it flies, and how fast that is.
+pub const BOW_RANGE: f64 = 15.0;
+pub const BOW_DRAW: i32 = 20;
+pub const BOW_REST: i32 = 20;
+pub const BOW_DAMAGE: f32 = 2.5;
+pub const BOW_SPEED: f32 = 1.6;
+
+/// Whether an arrow from `from` to `to` would pass by `who`, between the two.
+pub fn in_the_way(from: [f64; 3], to: [f64; 3], who: [f64; 3]) -> bool {
+    let way = [0, 1, 2].map(|i| to[i] - from[i]);
+    let off = [0, 1, 2].map(|i| who[i] - from[i]);
+    let long = way.iter().map(|c| c * c).sum::<f64>().max(1e-6);
+    let t = (0..3).map(|i| way[i] * off[i]).sum::<f64>() / long;
+    (0.0..1.0).contains(&t) && (0..3).map(|i| (off[i] - way[i] * t).powi(2)).sum::<f64>() < 1.2
+}
+
+/// Since when each doll that draws a bow has drawn it.
+static PULLS: LazyLock<Mutex<HashMap<u32, std::time::Instant>>> = LazyLock::new(Default::default);
+
+pub fn set_pull(id: u32, on: bool) {
+    if let Ok(mut p) = PULLS.lock() {
+        if on {
+            p.entry(id).or_insert_with(std::time::Instant::now);
+        } else {
+            p.remove(&id);
+        }
+    }
+}
+
+/// How far doll `id` has drawn her bow, 0 to 1.
+pub fn pull_of(id: u32) -> Option<f32> {
+    let p = PULLS.lock().ok()?;
+    Some((p.get(&id)?.elapsed().as_secs_f32() / (BOW_DRAW as f32 / 20.0)).min(1.0))
+}
+
+/// A bow being drawn goes to the clients among the swings, as this and how far it is drawn.
+pub const PULL_MARK: f32 = 2.0;
 
 /// Whether a gust from `me` toward `ahead` (x, z; one long) reaches `at`: a cone 45 degrees to a side.
 pub fn gust_catches(me: [f64; 3], ahead: [f64; 2], at: [f64; 3]) -> bool {
@@ -1207,7 +1294,7 @@ pub struct Bullet {
 /// Ticks a shot flies before it fades.
 pub const BULLET_LIFE: i32 = 80;
 
-/// Every doll's shots in flight, by doll: which kind (0 a star, 1 an amulet, 2 Patchouli's orb, 3 Eirin's red star), and where each is now
+/// Every doll's shots in flight, by doll: which kind (0 a star, 1 an amulet, 2 Patchouli's orb, 3 Eirin's red star, 4 Aya's green ones, 5 Eirin's healing arrow), and where each is now
 /// and was a tick ago. The api crate draws them each frame; the particles alone didn't show.
 pub static FLYING: LazyLock<Mutex<HashMap<u32, (u8, Vec<([f64; 3], [f64; 3])>)>>> = LazyLock::new(Default::default);
 
@@ -2370,6 +2457,49 @@ mod tree_tests {
         // Only three good spots, or a low branch on the layer: just the trunk's own.
         assert_eq!(replant_spots(t, &[([11, 64, 10], true), ([10, 64, 11], false), ([11, 64, 11], true), (t, true)]), vec![t]);
         assert_eq!(replant_spots(t, &[([13, 64, 10], true), (t, true)]), vec![t]);
+    }
+
+    #[test]
+    fn only_a_doll_with_nothing_to_strike_with_punches() {
+        assert_eq!(blow_of(Some(Kind::Eirin)), PUNCH);
+        assert_eq!(blow_of(Some(Kind::Nitori)), PUNCH);
+        assert_eq!(blow_of(Some(Kind::Shanghai)), ATTACK_STRENGTH);
+        assert_eq!(blow_of(Some(Kind::Horai)), ATTACK_STRENGTH);
+    }
+
+    #[test]
+    fn only_an_owners_own_hand_hurts_their_doll() {
+        assert!(by_hand("minecraft:player_attack") && by_hand("player_attack"));
+        for kind in ["minecraft:thrown", "minecraft:mob_attack", "minecraft:indirect_magic", "arcadiandream:danmaku", "minecraft:lightning_bolt"] {
+            assert!(!by_hand(kind), "{kind}");
+        }
+    }
+
+    #[test]
+    fn a_gusts_danmaku_fan_out_ahead() {
+        for wave in 0..GUST_WAVES {
+            let fan = gust_fan([0.0, 1.0], wave);
+            assert_eq!(fan.len() as i32, GUST_SHOTS);
+            assert!(fan.iter().all(|w| w[1] > 0.6 && (w[0].hypot(w[1]) - 1.0).abs() < 1e-9));
+        }
+        assert_eq!(gust_fan([0.0, 1.0], 0)[3], [0.0, 1.0]);
+    }
+
+    #[test]
+    fn an_arrow_waits_for_who_is_in_its_way() {
+        let (from, to) = ([0.0, 1.0, 0.0], [10.0, 1.0, 0.0]);
+        assert!(in_the_way(from, to, [5.0, 1.0, 0.5]));
+        assert!(!in_the_way(from, to, [5.0, 1.0, 3.0]));
+        assert!(!in_the_way(from, to, [-1.0, 1.0, 0.0]) && !in_the_way(from, to, [12.0, 1.0, 0.0]));
+    }
+
+    #[test]
+    fn a_drawn_bow_goes_among_the_swings() {
+        let id = 0xFFFF_0B0E;
+        set_pull(id, true);
+        assert!(swings().iter().any(|&(i, t)| i == id && (PULL_MARK..=PULL_MARK + 1.0).contains(&t)));
+        set_pull(id, false);
+        assert!(pull_of(id).is_none() && swings().iter().all(|s| s.0 != id));
     }
 }
 

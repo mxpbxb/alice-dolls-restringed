@@ -527,7 +527,9 @@ fn tick_doll(m: &mut Mob, w: &MobWorld) {
         Kind::Joon => {}
         // Eirin heals her owner and their other dolls.
         Kind::Eirin => {
-            ai.goals.add(1, Medic::default());
+            ai.goals.add(1, Bow::default());
+            // Before all else she does: when punching came first she never healed an owner in a fight.
+            ai.goals.add(0, Medic::default());
         }
         // Nitori builds her owner's Horizonmatica placement round her.
         Kind::Nitori => {
@@ -541,7 +543,8 @@ fn tick_doll(m: &mut Mob, w: &MobWorld) {
     let peaceful = idle || kind == Kind::Yukari || kind == Kind::Joon;
     // The dolls that don't fight still stand up for a badly hurt doll near them.
     if !fights(kind) && !peaceful {
-        ai.goals.add(0, DollAttack { defend_only: true, ..DollAttack::default() });
+        let after = if kind == Kind::Eirin { 2 } else { 0 };
+        ai.goals.add(after, DollAttack { defend_only: true, ..DollAttack::default() });
     }
     // Yukari doesn't go for dropped items either, nor Nitori: she builds from what she is given.
     if kind != Kind::Russia && kind != Kind::Nitori && !peaceful {
@@ -553,7 +556,7 @@ fn tick_doll(m: &mut Mob, w: &MobWorld) {
     if !peaceful {
         ai.goals.add(0, FoxHunt::default());
     }
-    ai.goals.add(12, DollFollow { recalculate_in: 0 });
+    ai.goals.add(12, DollFollow { recalculate_in: 0, looks: kind != Kind::Patchouli });
     ai.goals.add(13, goals::Stroll::new(1.0).gate(patrolling).named("DollWander"));
     ai.goals.add(14, goals::LookAtPlayer::new(8.0));
     ai.goals.add(16, goals::RandomLookAround::default());
@@ -913,8 +916,11 @@ fn on_patrol(m: &Mob) -> bool {
 /// second, re-paths four times a second, and strikes as often as a stone sword can be swung.
 #[derive(Clone, Debug, Default)]
 struct DollAttack {
-    /// Only for a badly hurt doll near it: the dolls that don't fight otherwise.
+    /// The dolls that don't fight otherwise: at once for a badly hurt doll near it, and only after
+    /// [`HESITATES`] for its owner. Never from their head.
     defend_only: bool,
+    /// Since when it has seen its owner in trouble with no fighting doll about.
+    unsure: Option<i64>,
     target: Option<u32>,
     /// A player it goes after, when there is no mob to fight.
     player: Option<u128>,
@@ -923,6 +929,9 @@ struct DollAttack {
     last_path: i64,
     lost: i32,
 }
+
+/// How long a doll that doesn't fight leaves its owner to it before it steps in: four seconds.
+const HESITATES: i64 = 80;
 
 fn near_owner(m: &Mob, cx: &Cx, s: &Seen) -> bool {
     let guard = OWNER_GUARD * strength(m.id);
@@ -987,14 +996,19 @@ impl Goal for DollAttack {
         }
         self.last_scan = cx.w.game_time;
         if self.defend_only {
+            // A phantom Eirin has her bow.
+            if in_mode(m, RIDE) || (summoned(m.id) && kind_of(m) == Some(Kind::Eirin)) {
+                return false;
+            }
             let foes = distress_foes(m);
             if foes.is_empty() {
-                if fighter_near(m, cx) {
+                self.player = None;
+                self.target = if fighter_near(m, cx) { None } else { nearest(m, cx, |s| after_owner(m, cx, s)) };
+                if self.target.is_none() {
+                    self.unsure = None;
                     return false;
                 }
-                self.player = None;
-                self.target = nearest(m, cx, |s| after_owner(m, cx, s));
-                return self.target.is_some();
+                return cx.w.game_time - *self.unsure.get_or_insert(cx.w.game_time) >= HESITATES;
             }
             if !fighting_mode(m) {
                 return false;
@@ -1022,6 +1036,9 @@ impl Goal for DollAttack {
         self.target.is_some() || self.player.is_some()
     }
     fn can_continue(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
+        if self.defend_only && in_mode(m, RIDE) {
+            return false;
+        }
         let guarding = self.target.and_then(|t| cx.w.seen(t)).is_some_and(|s| after_owner(m, cx, s));
         if !self.defend_only && fighting_mode(m) && !guarding && attacker_elsewhere(m, cx, self.target) {
             return false;
@@ -1066,11 +1083,11 @@ impl Goal for DollAttack {
                 self.last_path = cx.w.game_time;
                 m.nav_move_to_entity(cx.w, o.position, 0, 1.0);
             }
-            if in_strike_reach(m, o.position) && cx.w.game_time - self.last_hit >= HIT_EVERY {
+            if in_strike_reach(m, o.position) && cx.w.game_time - self.last_hit >= if self.defend_only { HIT_EVERY * 2 } else { HIT_EVERY } {
                 self.last_hit = cx.w.game_time;
                 m.swing();
                 mark_swing(m.id);
-                hit_player(m.id, p, attack(m.id, ATTACK_STRENGTH));
+                hit_player(m.id, p, attack(m.id, blow_of(kind_of(m))));
                 worked(m.id);
             }
             return;
@@ -1090,14 +1107,14 @@ impl Goal for DollAttack {
             self.last_path = cx.w.game_time;
             m.nav_move_to_entity(cx.w, at, 0, 1.0);
         }
-        if alive && in_strike_reach(m, at) && cx.w.game_time - self.last_hit >= HIT_EVERY {
+        if alive && in_strike_reach(m, at) && cx.w.game_time - self.last_hit >= if self.defend_only { HIT_EVERY * 2 } else { HIT_EVERY } {
             self.last_hit = cx.w.game_time;
             m.swing();
             mark_swing(m.id);
             // DamageSource.causePlayerDamage(owner): the kill and its experience are the owner's.
             cx.events.push(MobEvent::AttackMob {
                 target: id,
-                amount: attack(m.id, ATTACK_STRENGTH),
+                amount: attack(m.id, blow_of(kind_of(m))),
                 source: Damage::player(here(m)),
             });
             worked(m.id);
@@ -1357,11 +1374,14 @@ impl Goal for DollSteal {
 #[derive(Clone, Debug)]
 struct DollFollow {
     recalculate_in: i32,
+    /// Whether it looks where it goes. Patchouli keeps her eyes on her mark: when following took them
+    /// too, she stood still for as long as she had one, up to 64 blocks off.
+    looks: bool,
 }
 
 impl Goal for DollFollow {
     fn flags(&self) -> u8 {
-        goals::MOVE | goals::LOOK
+        if self.looks { goals::MOVE | goals::LOOK } else { goals::MOVE }
     }
     fn can_use(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
         in_mode(m, FOLLOW)
@@ -1383,8 +1403,10 @@ impl Goal for DollFollow {
     }
     fn tick(&mut self, m: &mut Mob, cx: &mut Cx) {
         let Some(at) = owner_position(m, cx) else { return };
-        let eye = owner_seen(m, cx.w).map_or(at[1], |p| p.eye[1]);
-        m.look_at([at[0], eye, at[2]]);
+        if self.looks {
+            let eye = owner_seen(m, cx.w).map_or(at[1], |p| p.eye[1]);
+            m.look_at([at[0], eye, at[2]]);
+        }
         self.recalculate_in -= 1;
         if self.recalculate_in > 0 {
             return;
@@ -2711,6 +2733,8 @@ impl Goal for Snipe {
 /// Eirin's red star in flight: it homes in on whom it heals, and touches nothing else.
 #[derive(Clone, Debug)]
 struct Star {
+    /// Her healing arrow, not a star.
+    arrow: bool,
     at: [f64; 3],
     mark: Mark,
     age: i32,
@@ -2718,6 +2742,7 @@ struct Star {
 
 const STAR_SPEED: f64 = 0.6;
 const STAR_LIFE: i32 = 100;
+const ARROW_SPEED: f64 = 1.2;
 /// How far off Eirin sees who needs her.
 const MEDIC_RANGE: f64 = 16.0;
 /// How near she walks up to a hurt doll before she shoots.
@@ -2726,9 +2751,13 @@ const MEDIC_REACH: f64 = 4.0;
 const MEDIC_PATIENCE: i32 = 200;
 
 /// Eirin heals with a red star that heals [`EIRIN_HEAL`] where it lands: her owner every thirty
-/// seconds while they are hurt, and the hurt dolls of her owner's, which she walks up to.
+/// seconds while they are hurt, and the hurt dolls of her owner's, which she walks up to. At an owner
+/// badly enough hurt she also looses a healing arrow, once a minute.
 #[derive(Clone, Debug, Default)]
 struct Medic {
+    arrow_due: i64,
+    /// Ticks she has drawn her bow for one.
+    drawing: i32,
     star: Option<Star>,
     patient: Option<Mark>,
     owner_due: i64,
@@ -2764,19 +2793,23 @@ impl Medic {
             Mark::Player(p) => owner_health(p).is_some_and(below),
         }
     }
+    /// Whether her owner is due an arrow.
+    fn arrow_for(&self, now: i64, owner: u128) -> bool {
+        now >= self.arrow_due && owner_health(owner).is_some_and(|(health, max)| health > 0.0 && max - health >= EIRIN_ARROW_FROM)
+    }
     /// Whom she heals next: her owner if they are hurt and due, else the nearest hurt doll of theirs.
     fn pick(&self, m: &Mob, cx: &Cx) -> Option<Mark> {
         let owner = state(m.id).map_or(0, |s| s.owner);
         let now = cx.w.game_time;
         let near = |at: [f64; 3]| distance_sqr(m, at) <= MEDIC_RANGE * MEDIC_RANGE;
         if owner != 0
-            && now >= self.owner_due
-            && Self::hurt(Mark::Player(owner))
+            && ((now >= self.owner_due && Self::hurt(Mark::Player(owner))) || self.arrow_for(now, owner))
             && Self::where_is(cx.w, Mark::Player(owner)).is_some_and(|(at, _)| near(at))
         {
             return Some(Mark::Player(owner));
         }
-        if now < self.doll_due {
+        // A phantom's bow goes before the dolls.
+        if now < self.doll_due || (summoned(m.id) && nearest(m, cx, |s| Bow::wants(m, cx, s)).is_some()) {
             return None;
         }
         cx.w.others
@@ -2789,7 +2822,13 @@ impl Medic {
     }
     fn fire(&mut self, m: &mut Mob, cx: &mut Cx, mark: Mark) {
         let muzzle = [m.position.x, m.position.y + m.kind.eye_height, m.position.z];
-        self.star = Some(Star { at: muzzle, mark, age: 0 });
+        let arrow = std::mem::take(&mut self.drawing) > 0;
+        set_pull(m.id, false);
+        self.star = Some(Star { arrow, at: muzzle, mark, age: 0 });
+        if arrow {
+            cx.events.push(MobEvent::Sound("entity.arrow.shoot", muzzle, 0.8, 1.3));
+            return;
+        }
         cx.events.push(MobEvent::Sound("entity.illusioner.cast_spell", muzzle, 0.6, 1.5));
         m.swing();
         mark_swing(m.id);
@@ -2804,24 +2843,25 @@ impl Medic {
             Some((_, aim)) => {
                 let d = [aim[0] - star.at[0], aim[1] - star.at[1], aim[2] - star.at[2]];
                 let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-                if len <= STAR_SPEED + 0.5 {
+                let (speed, heal) = if star.arrow { (ARROW_SPEED, EIRIN_ARROW_HEAL) } else { (STAR_SPEED, EIRIN_HEAL) };
+                if len <= speed + 0.5 {
                     match star.mark {
-                        Mark::Mob(id) => heal_doll(id, EIRIN_HEAL),
-                        Mark::Player(p) => heal_player(p, EIRIN_HEAL),
+                        Mark::Mob(id) => heal_doll(id, heal),
+                        Mark::Player(p) => heal_player(p, heal),
                     }
                     cx.events.push(MobEvent::ParticleAt { kind: "happy_villager", at: aim, velocity: [0.0; 3] });
                     cx.events.push(MobEvent::Sound("entity.player.levelup", aim, 0.4, 1.8));
                     true
                 } else {
                     for c in 0..3 {
-                        star.at[c] += d[c] / len * STAR_SPEED;
+                        star.at[c] += d[c] / len * speed;
                     }
                     cx.events.push(MobEvent::ParticleColored { at: star.at, color: [1.0, 0.2, 0.25] });
                     false
                 }
             }
         };
-        let at = star.at;
+        let (at, look) = (star.at, if star.arrow { 5 } else { 3 });
         if landed {
             self.star = None;
         }
@@ -2829,7 +2869,7 @@ impl Medic {
             if landed {
                 f.remove(&m.id);
             } else {
-                f.insert(m.id, (3, vec![(at, was)]));
+                f.insert(m.id, (look, vec![(at, was)]));
             }
         }
     }
@@ -2860,6 +2900,8 @@ impl Goal for Medic {
             self.doll_due = self.doll_due.max(self.last_scan + EIRIN_DOLL_EVERY);
         }
         self.star = None;
+        self.drawing = 0;
+        set_pull(m.id, false);
         m.nav_stop();
         if let Ok(mut f) = FLYING.lock() {
             f.remove(&m.id);
@@ -2873,6 +2915,8 @@ impl Goal for Medic {
         let Some(mark) = self.patient else { return };
         let Some((at, aim)) = Self::where_is(cx.w, mark).filter(|_| Self::allowed(m) && Self::hurt(mark)) else {
             self.patient = None;
+            self.drawing = 0;
+            set_pull(m.id, false);
             return;
         };
         m.look_at(aim);
@@ -2886,8 +2930,17 @@ impl Goal for Medic {
         };
         if self.star.is_none() && sees && distance_sqr(m, at) <= reach * reach {
             m.nav_stop();
+            let arrow = matches!(mark, Mark::Player(p) if self.drawing > 0 || self.arrow_for(cx.w.game_time, p));
+            if arrow {
+                self.drawing += 1;
+                set_pull(m.id, true);
+                if self.drawing < EIRIN_ARROW_DRAW {
+                    return;
+                }
+            }
             self.fire(m, cx, mark);
             match mark {
+                Mark::Player(_) if arrow => self.arrow_due = cx.w.game_time + EIRIN_ARROW_EVERY,
                 Mark::Player(_) => self.owner_due = cx.w.game_time + EIRIN_OWNER_EVERY,
                 Mark::Mob(_) => self.doll_due = cx.w.game_time + EIRIN_DOLL_EVERY,
             }
@@ -3008,10 +3061,23 @@ impl Goal for AyaShot {
     }
 }
 
+/// One of the danmaku in a phantom Aya's gust.
+#[derive(Clone, Debug)]
+struct Leaf {
+    at: [f64; 3],
+    way: [f64; 3],
+    age: i32,
+}
+
 /// A phantom Aya's fan: she flies up to an enemy near her owner and sweeps a gust at it, which hurts
-/// and throws back every enemy in front of her.
+/// and throws back every enemy in front of her. Fans of green danmaku fly out with it, to be seen.
 #[derive(Clone, Debug, Default)]
 struct Gust {
+    leaves: Vec<Leaf>,
+    /// Waves still to fly, ticks to the next, and whither.
+    waves: i32,
+    wave_in: i32,
+    aim: [f64; 3],
     target: Option<u32>,
     last_scan: i64,
     counter: i32,
@@ -3019,6 +3085,48 @@ struct Gust {
 }
 
 impl Gust {
+    fn fly(&mut self, m: &Mob, cx: &mut Cx) {
+        if self.waves > 0 {
+            self.wave_in -= 1;
+            if self.wave_in <= 0 {
+                self.waves -= 1;
+                self.wave_in = GUST_WAVE_EVERY;
+                let from = [m.position.x, m.position.y + m.kind.eye_height * 0.8, m.position.z];
+                let d = [0, 1, 2].map(|i| self.aim[i] - from[i]);
+                let across = (d[0] * d[0] + d[2] * d[2]).sqrt().max(0.01);
+                let rise = (d[1] / across).clamp(-1.0, 1.0);
+                for [x, z] in gust_fan([d[0] / across, d[2] / across], self.waves) {
+                    self.leaves.push(Leaf { at: from, way: [x * GUST_SHOT_SPEED, rise * GUST_SHOT_SPEED, z * GUST_SHOT_SPEED], age: 0 });
+                }
+                cx.events.push(MobEvent::Sound("entity.arrow.shoot", from, 0.4, 1.6));
+            }
+        }
+        if self.leaves.is_empty() {
+            return;
+        }
+        let w = cx.w;
+        let mut drawn = Vec::new();
+        self.leaves.retain_mut(|l| {
+            l.age += 1;
+            let was = l.at;
+            for i in 0..3 {
+                l.at[i] += l.way[i];
+            }
+            let block = l.at.map(|c| c.floor() as i32);
+            if l.age > GUST_SHOT_LIFE || w.facts.get(w.world.block(block[0], block[1], block[2])).full_collision {
+                return false;
+            }
+            drawn.push((l.at, was));
+            true
+        });
+        if let Ok(mut f) = FLYING.lock() {
+            if drawn.is_empty() {
+                f.remove(&m.id);
+            } else {
+                f.insert(m.id, (4, drawn));
+            }
+        }
+    }
     fn blow(m: &mut Mob, cx: &mut Cx, target: u32, at: [f64; 3]) {
         let me = here(m);
         let (dx, dz) = (at[0] - me[0], at[2] - me[2]);
@@ -3070,21 +3178,26 @@ impl Goal for Gust {
         self.target.is_some()
     }
     fn can_continue(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
-        summoned(m.id) && self.lost < LOST_AFTER && self.target.and_then(|id| cx.w.seen(id)).is_some_and(|s| s.alive)
+        let hunting = self.lost < LOST_AFTER && self.target.and_then(|id| cx.w.seen(id)).is_some_and(|s| s.alive);
+        summoned(m.id) && (hunting || self.waves > 0 || !self.leaves.is_empty())
     }
     fn start(&mut self, _: &mut Mob, _: &mut Cx) {
         self.lost = 0;
     }
     fn stop(&mut self, m: &mut Mob, _: &mut Cx) {
         self.target = None;
+        self.waves = 0;
+        self.leaves.clear();
+        FLYING.lock().ok().map(|mut f| f.remove(&m.id));
         m.nav_stop();
     }
     fn every_tick(&self) -> bool {
         true
     }
     fn tick(&mut self, m: &mut Mob, cx: &mut Cx) {
+        self.fly(m, cx);
         let Some(id) = self.target else { return };
-        let Some((at, eye)) = cx.w.seen(id).map(|s| (pos(s), s.eye_y)) else { return };
+        let Some((at, eye)) = cx.w.seen(id).filter(|s| s.alive).map(|s| (pos(s), s.eye_y)) else { return };
         let sees = m.sees(cx.w, Who::Mob(id));
         self.lost = if sees { 0 } else { self.lost + 1 };
         if sees {
@@ -3095,6 +3208,9 @@ impl Goal for Gust {
         if self.counter <= 0 && sees && close {
             self.counter = GUST_EVERY;
             Self::blow(m, cx, id, at);
+            self.waves = GUST_WAVES;
+            self.wave_in = 1;
+            self.aim = [at[0], (at[1] + eye) / 2.0, at[2]];
         }
         if cx.w.game_time % 10 == 0 {
             if close && sees {
@@ -3109,6 +3225,146 @@ impl Goal for Gust {
     }
     fn name(&self) -> &'static str {
         "Gust"
+    }
+}
+
+/// A phantom Eirin's bow, used as a skeleton uses its own (`RangedBowAttackGoal`): she comes within
+/// fifteen blocks of an enemy near her owner, circles it, and draws and looses an arrow every two
+/// seconds. She heals between fights.
+#[derive(Clone, Debug, Default)]
+struct Bow {
+    target: Option<u32>,
+    last_scan: i64,
+    lost: i32,
+    /// Ticks to the next draw, ticks drawn (0 not drawing), ticks she has seen her target.
+    rest: i32,
+    drawn: i32,
+    seen: i32,
+    /// Ticks since she last chose which way to circle, and that way.
+    circled: i32,
+    right: bool,
+    back: bool,
+}
+
+impl Bow {
+    /// Not so far from her owner that she should be coming back to them.
+    fn stays(m: &Mob, cx: &Cx) -> bool {
+        summoned(m.id)
+            && state(m.id).is_some_and(|s| s.enabled)
+            && owner_position(m, cx).is_none_or(|at| distance_sqr(m, at) <= OWNER_GUARD * OWNER_GUARD * 2.0)
+    }
+    fn wants(m: &Mob, cx: &Cx, s: &Seen) -> bool {
+        s.alive && (after_owner(m, cx, s) || after_our_dolls(m, s) || Danmaku::wanted(m, cx, s))
+    }
+    /// Whether her owner or a doll of theirs is in her arrow's way.
+    fn blocked(m: &Mob, cx: &Cx, from: [f64; 3], to: [f64; 3]) -> bool {
+        let middle = |at: [f64; 3], up: f64| [at[0], at[1] + up, at[2]];
+        owner_position(m, cx).is_some_and(|at| in_the_way(from, to, middle(at, 0.9)))
+            || cx.w.others.iter().any(|s| s.id != m.id && s.alive && is_doll(s.id) && in_the_way(from, to, middle(pos(s), 0.5)))
+    }
+    /// `AbstractSkeleton.performRangedAttack`, truer than a skeleton's.
+    fn loose(m: &mut Mob, cx: &mut Cx, at: [f64; 3], height: f64) {
+        let from = horizon_core::geometry::Vec3::new(m.position.x, m.eye_y() - 0.1, m.position.z);
+        let (x, y, z) = (at[0] - from.x, at[1] + height / 3.0 - from.y, at[2] - from.z);
+        let across = (x * x + z * z).sqrt();
+        let mut arrow = crate::projectiles::Projectile::new(
+            crate::projectiles::ProjectileKind::Arrow { base_damage: f64::from(attack(m.id, BOW_DAMAGE)), critical: false, effect: None },
+            from,
+            Some(Who::Mob(m.id)),
+        );
+        arrow.shoot_own([x, y + across * 0.2, z], BOW_SPEED, 2.0);
+        cx.events.push(MobEvent::Projectile(arrow));
+        let pitch = 1.0 / (m.random.next_float() * 0.4 + 0.8);
+        cx.events.push(MobEvent::Sound("entity.arrow.shoot", [from.x, from.y, from.z], 1.0, pitch));
+        worked(m.id);
+    }
+}
+
+impl Goal for Bow {
+    fn flags(&self) -> u8 {
+        goals::MOVE | goals::LOOK
+    }
+    fn can_use(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
+        if !summoned(m.id) || cx.w.game_time - self.last_scan < 10 || !Self::stays(m, cx) {
+            return false;
+        }
+        self.last_scan = cx.w.game_time;
+        self.target = nearest(m, cx, |s| after_owner(m, cx, s)).or_else(|| nearest(m, cx, |s| Self::wants(m, cx, s)));
+        self.target.is_some()
+    }
+    fn can_continue(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
+        Self::stays(m, cx) && self.lost < LOST_AFTER && self.target.and_then(|id| cx.w.seen(id)).is_some_and(|s| Self::wants(m, cx, s))
+    }
+    fn start(&mut self, _: &mut Mob, _: &mut Cx) {
+        self.lost = 0;
+        self.seen = 0;
+        self.drawn = 0;
+        self.circled = 0;
+    }
+    fn stop(&mut self, m: &mut Mob, _: &mut Cx) {
+        self.target = None;
+        self.drawn = 0;
+        set_pull(m.id, false);
+        m.nav_stop();
+    }
+    fn every_tick(&self) -> bool {
+        true
+    }
+    fn tick(&mut self, m: &mut Mob, cx: &mut Cx) {
+        let Some(id) = self.target else { return };
+        let Some((at, eye, height)) = cx.w.seen(id).map(|s| (pos(s), s.eye_y, s.bounds.max_position().y - s.position.y)) else { return };
+        let sees = m.sees(cx.w, Who::Mob(id));
+        self.lost = if sees { 0 } else { self.lost + 1 };
+        self.seen = if sees { self.seen + 1 } else { 0 };
+        let look = [at[0], eye, at[2]];
+        let far = distance_sqr(m, at);
+        if far <= BOW_RANGE * BOW_RANGE && self.seen >= 10 {
+            m.nav_stop();
+            self.circled += 1;
+            if self.circled >= 20 {
+                self.circled = 0;
+                if m.random.next_float() < 0.3 {
+                    self.right = !self.right;
+                }
+            }
+            if far > BOW_RANGE * BOW_RANGE * 0.5 {
+                self.back = false;
+            } else if far < BOW_RANGE * BOW_RANGE * 0.2 {
+                self.back = true;
+            }
+            m.ai.mov.strafe(if self.back { -0.5 } else { 0.5 }, if self.right { 0.5 } else { -0.5 });
+            m.turn_to(look, 30.0, 30.0);
+        } else {
+            if cx.w.game_time % 10 == 0 {
+                m.nav_move_to_entity(cx.w, at, 0, 1.0);
+            }
+            m.look_at(look);
+        }
+        if self.drawn > 0 {
+            self.drawn += 1;
+            let muzzle = [m.position.x, m.eye_y(), m.position.z];
+            if !sees && self.lost > 20 {
+                self.drawn = 0;
+                set_pull(m.id, false);
+            } else if sees && self.drawn > BOW_DRAW && !Self::blocked(m, cx, muzzle, look) {
+                self.drawn = 0;
+                self.rest = BOW_REST;
+                set_pull(m.id, false);
+                Self::loose(m, cx, at, height);
+            }
+        } else {
+            self.rest -= 1;
+            if self.rest <= 0 && sees {
+                self.drawn = 1;
+                set_pull(m.id, true);
+            }
+        }
+    }
+    fn box_clone(&self) -> Box<dyn Goal> {
+        Box::new(self.clone())
+    }
+    fn name(&self) -> &'static str {
+        "DollBow"
     }
 }
 

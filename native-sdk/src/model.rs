@@ -4,7 +4,7 @@
 //! facing -z. Horizon's pose has the feet at the origin, blocks, y up, +x the mob's left and +z the
 //! way it faces, which is that space turned 180 degrees about x and scaled by 1/16.
 
-use mod_api::{BlockEntityDrawContext, Host, Identifier, ItemDisplayContext, ItemStack, MobRender};
+use mod_api::{BlockEntityDrawContext, Compound, Host, Identifier, ItemDisplayContext, ItemStack, MobRender, Tag};
 
 const TEXTURE_W: f32 = 64.0;
 const TEXTURE_H: f32 = 32.0;
@@ -199,6 +199,21 @@ fn draw_held(host: &dyn Host, draw: &mut dyn BlockEntityDrawContext, item: &str)
             0,
         );
     }
+}
+
+/// [`draw_held`], a bow as far drawn as `pull` says: the picture a player's own has then.
+fn draw_drawn(host: &dyn Host, draw: &mut dyn BlockEntityDrawContext, item: &str, pull: Option<f32>) {
+    let Some(pull) = pull else { return draw_held(host, draw, item) };
+    let Some(key) = Identifier::parse(item).ok().and_then(|id| host.item_key(&id)) else { return };
+    let mut stack = ItemStack::of(key);
+    let look: Compound = [("minecraft:item_model".into(), Tag::String(format!("{item}_drawn_{}", frame(pull)).as_str().into()))].into();
+    let _ = stack.apply_components(&look);
+    draw.item(&stack, ItemDisplayContext::ThirdPersonRightHand, None, 0);
+}
+
+/// Which of a bow's three pictures shows it drawn so far.
+fn frame(pull: f32) -> u8 {
+    if pull >= 0.9 { 2 } else { u8::from(pull >= 0.65) }
 }
 
 /// The Pacifier on a doll's mouth, as its preview put it: its 3D model turned to face her front, its
@@ -2171,10 +2186,14 @@ pub fn draw_model(
         arm -= (eased * pi).sin() * 1.2 + (swing * pi).sin() * 0.525;
     }
     let left_arm = (phase + pi).cos() * mob.walk_speed;
+    let pull = super::pull_shown(mob.id);
     let pose = |role: Role| -> [f32; 3] {
         match role {
             Head | Headwear => [mob.pitch, mob.head_yaw, 0.0],
             Body => NO_TURN,
+            // `ArmPose.BOW_AND_ARROW`.
+            RightArm if pull.is_some() => [mob.pitch - 90.0, mob.head_yaw - 5.7, 0.0],
+            LeftArm if pull.is_some() => [mob.pitch - 90.0, mob.head_yaw + 28.6, 0.0],
             RightArm => [arm.to_degrees(), 0.0, 0.0],
             LeftArm => [-left_arm.to_degrees(), 0.0, 0.0],
             RightLeg => [leg, 0.0, 0.0],
@@ -2232,7 +2251,7 @@ pub fn draw_model(
             draw.rotate_about([0.0, 1.0, 0.0], 180.0, [0.0, 0.0, 0.0]);
             let s = model.item_scale;
             draw.scale([s, s, s]);
-            draw_held(host, draw, held);
+            draw_drawn(host, draw, held, pull);
             draw.pop();
         }
         draw.pop();
@@ -2244,6 +2263,11 @@ pub fn draw_model(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bow_is_drawn_in_three_pictures() {
+        assert_eq!([0.0, 0.5, 0.65, 0.89, 0.9, 1.0].map(frame), [0, 0, 1, 1, 2, 2]);
+    }
 
     #[test]
     fn each_extra_model_stands_on_the_ground_and_hangs_things_only_from_parts_it_has() {

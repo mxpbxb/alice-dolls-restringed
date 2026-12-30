@@ -6,7 +6,7 @@
 //!
 //! She comes a love level higher for every [`PE_A_LEVEL`] PE in her caller's heart, which stay
 //! there. With heart PE to spare ([`PE_COST`]) her caller also has, while she is out, the first effect
-//! that doll gives on the back, always at level I (Satori's sight whole). And while Alice holds the
+//! that doll gives on the back, always at level I. Satori's sight comes whole, and for nothing. And while Alice holds the
 //! book all her dolls hit harder, more so with her heart awake.
 
 use std::collections::{HashMap, HashSet};
@@ -186,7 +186,7 @@ fn effect_name(doll: &str) -> &'static str {
 
 /// `player` sees with a phantom Satori, as with one on their back.
 pub(crate) fn sight(player: u128) -> bool {
-    callers().get(&player).and_then(|c| c.out.as_ref()).is_some_and(|o| o.gift && o.doll == goals::SATORI)
+    callers().get(&player).and_then(|c| c.out.as_ref()).is_some_and(|o| o.doll == goals::SATORI)
 }
 
 pub(crate) fn client_told(on: bool) {
@@ -260,13 +260,18 @@ fn call(host: &mut dyn ServerHost, p: &PlayerView, tags: &[String], now: u64) ->
     bag(p.uuid, Bag::came);
     crate::debug(host, &format!("phantom {name} came as {id}"));
     let free = tags.iter().any(|t| t == NO_COST_TAG);
+    let free = free || name == goals::SATORI;
     let gift = free || pe_of(tags) >= PE_COST;
     if gift && !free && let Some(pl) = host.player(p.uuid) {
         let _ = pl.entity().add_tag(host, &format!("{PE_COST_TAG}{}", PE_COST * 10));
     }
     let out = Out { id, doll: name, dimension: p.dimension.clone(), ends: now + LIFE, seen: now, gift };
     callers().insert(p.uuid, Caller { out: Some(out), ready_at: u64::MAX, asked_until: 0 });
-    let with = if gift { format!(", {} ({PE_COST} PE)", effect_name(name)) } else { String::new() };
+    let with = match (gift, free) {
+        (true, true) => format!(", {}", effect_name(name)),
+        (true, false) => format!(", {} ({PE_COST} PE)", effect_name(name)),
+        _ => String::new(),
+    };
     host.action_bar(p.uuid, Text::literal(format!("Phantom {name}, level {level}, for {} s{with}", LIFE / 20)));
     sound(host, p, "minecraft:entity.illusioner.mirror_move", 1.2);
     true
