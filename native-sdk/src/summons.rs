@@ -43,8 +43,8 @@ pub(crate) const RECALL_REST: u64 = 45 * 20;
 const RECALL_AFTER: u64 = 30;
 pub(crate) const PE_COST: i32 = 3;
 /// Her love level: one for each of these in the heart, and no more than a big heart holds.
-const PE_A_LEVEL: i32 = 3;
-const MOST_LEVELS: i32 = 15;
+const PE_A_LEVEL: i32 = 6;
+const MOST_LEVELS: i32 = 8;
 /// A call is tried this long before it is given up (her level may not be in place yet).
 const TRY_FOR: u64 = 40;
 /// Not ticked for this long, she is gone.
@@ -362,9 +362,9 @@ mod tests {
     }
 
     #[test]
-    fn three_pe_make_a_level() {
-        assert_eq!([0, 2, 3, 5, 6, 31, 999].map(level_with), [0, 0, 1, 1, 2, 10, 15]);
-        for level in 0..=15 {
+    fn six_pe_make_a_level() {
+        assert_eq!([0, 5, 6, 11, 12, 24, 48, 999].map(level_with), [0, 0, 1, 1, 2, 4, 8, 8]);
+        for level in 0..=8 {
             assert_eq!(crate::favour_level(crate::favour_for(level)), (level, 0, crate::favour_step(level)));
         }
     }
