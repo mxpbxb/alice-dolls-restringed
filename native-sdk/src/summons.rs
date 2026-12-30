@@ -1,6 +1,7 @@
 //! The phantom doll of Alice's Grimoire (Lunatic's item asks here with tags): one of the dolls
 //! that fight, or Eirin, Satori or Aya, at random. She follows Alice for a minute and is gone; the
-//! next can be called [`REST`] ticks after that, one at a time. She has no menu, takes no orders,
+//! next can be called [`REST`] ticks after that, one at a time. Asked for again while she is out she
+//! is sent back at once, and then the next takes [`RECALL_REST`]. She has no menu, takes no orders,
 //! picks nothing up and isn't saved.
 //!
 //! With heart PE to spare ([`PE_COST`]) her caller also has, while she is out, the first effect
@@ -32,6 +33,10 @@ const PE_COST_TAG: &str = "gensokyo_flight.pe_cost.";
 
 pub(crate) const LIFE: u64 = 60 * 20;
 pub(crate) const REST: u64 = 30 * 20;
+/// The wait after she is sent back early, and how long she is out before she can be: the key
+/// that called her may still be held.
+pub(crate) const RECALL_REST: u64 = 45 * 20;
+const RECALL_AFTER: u64 = 30;
 pub(crate) const PE_COST: i32 = 3;
 /// A call is tried this long before it is given up (her level may not be in place yet).
 const TRY_FOR: u64 = 40;
@@ -218,6 +223,10 @@ fn end(host: &mut dyn ServerHost, out: &Out) {
     }
 }
 
+fn can_recall(out: &Out, now: u64) -> bool {
+    now + LIFE >= out.ends + RECALL_AFTER
+}
+
 fn retag(host: &mut dyn ServerHost, player: u128, tags: &[String], tag: &str, on: bool) {
     if tags.iter().any(|t| t == tag) != on
         && let Some(p) = host.player(player)
@@ -246,6 +255,16 @@ pub(crate) fn server_tick(host: &mut dyn ServerHost) {
                 c = caller(p.uuid);
             }
         }
+        let back = when && c.out.as_ref().is_some_and(|o| can_recall(o, now));
+        if back && let Some(o) = c.out.clone() {
+            end(host, &o);
+            if let Some(c) = callers().get_mut(&p.uuid) {
+                c.ready_at = now + RECALL_REST;
+            }
+            sound(host, p, "minecraft:entity.illusioner.cast_spell", 1.4);
+            host.action_bar(p.uuid, Text::literal(format!("The phantom {} is called back; the next in {} s", o.doll, RECALL_REST / 20)));
+            c = caller(p.uuid);
+        }
         if asked && c.out.is_none() && now >= c.ready_at {
             c.asked_until = now + TRY_FOR;
         }
@@ -260,7 +279,7 @@ pub(crate) fn server_tick(host: &mut dyn ServerHost) {
                 callers().insert(p.uuid, c.clone());
             }
         }
-        if when {
+        if when && !back {
             let text = match &c.out {
                 Some(o) => format!("The phantom {} is out for {} s more", o.doll, secs(o.ends.saturating_sub(now))),
                 None => format!("The next phantom doll in {} s", secs(c.ready_at.saturating_sub(now))),
@@ -341,6 +360,14 @@ mod tests {
         let c = caller(player);
         assert!(c.out.is_none() && c.ready_at >= now + REST);
         callers().remove(&player);
+    }
+
+    #[test]
+    fn she_is_not_sent_back_by_the_use_that_called_her() {
+        let out = Out { id: 1, doll: goals::AYA, dimension: String::new(), ends: 5000 + LIFE, seen: 5000, gift: false };
+        assert!(!can_recall(&out, 5000) && !can_recall(&out, 5000 + RECALL_AFTER - 1));
+        assert!(can_recall(&out, 5000 + RECALL_AFTER));
+        assert!(RECALL_REST > REST);
     }
 
     #[test]
