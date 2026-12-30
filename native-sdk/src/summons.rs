@@ -1,5 +1,5 @@
 //! The phantom doll of Alice's Grimoire (Lunatic's item asks here with tags): one of the dolls
-//! that fight, or Eirin, Satori or Aya, at random. She follows Alice for a minute and is gone; the
+//! that fight, or Eirin, Satori or Aya, in a random order, each once before any comes again. She follows Alice for a minute and is gone; the
 //! next can be called [`REST`] ticks after that, one at a time. Asked for again while she is out she
 //! is sent back at once, and then the next takes [`RECALL_REST`]. She has no menu, takes no orders,
 //! picks nothing up and isn't saved.
@@ -82,6 +82,46 @@ struct Caller {
     out: Option<Out>,
     ready_at: u64,
     asked_until: u64,
+}
+
+/// Who is still to come for a caller, the next one last, and who came last.
+#[derive(Clone, Debug, Default)]
+struct Bag {
+    left: Vec<&'static str>,
+    last: Option<&'static str>,
+}
+
+impl Bag {
+    /// The next to come: she stays so until she has come or is put off.
+    fn next(&mut self, mut random: impl FnMut() -> u64) -> &'static str {
+        if self.left.is_empty() {
+            self.left = POOL.to_vec();
+            for i in (1..self.left.len()).rev() {
+                self.left.swap(i, (random() % (i as u64 + 1)) as usize);
+            }
+            // Never the same one twice running, from one round to the next.
+            if self.left.last().copied() == self.last {
+                self.left.rotate_right(1);
+            }
+        }
+        self.left.last().copied().unwrap_or(POOL[0])
+    }
+
+    fn came(&mut self) {
+        self.last = self.left.pop();
+    }
+
+    /// She could not come: the others go first.
+    fn put_off(&mut self) {
+        self.left.rotate_right(1);
+    }
+}
+
+/// Kept while the game runs, whichever world it is in.
+static BAGS: LazyLock<Mutex<HashMap<u128, Bag>>> = LazyLock::new(Default::default);
+
+fn bag<T>(player: u128, with: impl FnOnce(&mut Bag) -> T) -> T {
+    with(BAGS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).entry(player).or_default())
 }
 
 static NOW: AtomicU64 = AtomicU64::new(1);
@@ -189,7 +229,7 @@ fn secs(ticks: u64) -> u64 {
 }
 
 fn call(host: &mut dyn ServerHost, p: &PlayerView, tags: &[String], now: u64) -> bool {
-    let name = POOL[(crate::new_tag() % POOL.len() as u64) as usize];
+    let name = bag(p.uuid, |b| b.next(crate::new_tag));
     let Some(doll) = crate::doll_named(name) else { return false };
     let stack = DollStack::new(doll.item, 1);
     let turn = f64::from(p.yaw).to_radians();
@@ -217,6 +257,8 @@ fn call(host: &mut dyn ServerHost, p: &PlayerView, tags: &[String], now: u64) ->
     }
     let Some(id) = came else { return false };
     goals::set_summoned(id, true);
+    bag(p.uuid, Bag::came);
+    crate::debug(host, &format!("phantom {name} came as {id}"));
     let free = tags.iter().any(|t| t == NO_COST_TAG);
     let gift = free || pe_of(tags) >= PE_COST;
     if gift && !free && let Some(pl) = host.player(p.uuid) {
@@ -290,7 +332,13 @@ pub(crate) fn server_tick(host: &mut dyn ServerHost) {
             } else {
                 if now >= c.asked_until {
                     c.asked_until = 0;
-                    host.action_bar(p.uuid, Text::literal("There is no room for a phantom doll here"));
+                    let name = bag(p.uuid, |b| {
+                        let name = b.next(crate::new_tag);
+                        b.put_off();
+                        name
+                    });
+                    crate::debug(host, &format!("phantom {name} could not come at {:?} in {}", p.position, p.dimension));
+                    host.action_bar(p.uuid, Text::literal(format!("The phantom {name} could not come here")));
                 }
                 callers().insert(p.uuid, c.clone());
             }
@@ -352,13 +400,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn each_of_the_pool_is_a_doll_and_comes_as_often() {
-        let mut came = [0u32; POOL.len()];
-        for _ in 0..90_000 {
-            came[(crate::new_tag() % POOL.len() as u64) as usize] += 1;
-        }
+    fn all_of_the_pool_come_before_any_comes_again() {
         assert!(POOL.iter().all(|n| crate::doll_named(n).is_some()));
-        assert!(came.iter().all(|n| (9_400..=10_600).contains(n)), "{came:?}");
+        let mut first = HashMap::new();
+        for _ in 0..9_000 {
+            let mut b = Bag::default();
+            let mut last = None;
+            for _ in 0..2 {
+                let mut round = HashSet::new();
+                for _ in 0..POOL.len() {
+                    let name = b.next(crate::new_tag);
+                    assert_eq!(b.next(crate::new_tag), name);
+                    b.came();
+                    assert!(round.insert(name) && last != Some(name));
+                    if last.is_none() {
+                        *first.entry(name).or_insert(0u32) += 1;
+                    }
+                    last = Some(name);
+                }
+            }
+        }
+        assert!(first.len() == POOL.len() && first.values().all(|n| (800..=1_200).contains(n)), "{first:?}");
+    }
+
+    #[test]
+    fn one_who_could_not_come_is_not_lost() {
+        let mut b = Bag::default();
+        let late = b.next(crate::new_tag);
+        b.put_off();
+        for i in 1..=POOL.len() {
+            assert_eq!(b.next(crate::new_tag) == late, i == POOL.len());
+            b.came();
+        }
     }
 
     #[test]
