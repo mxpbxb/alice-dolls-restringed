@@ -627,6 +627,86 @@ pub fn set_owners(owners: Vec<(u128, OwnerSeen)>) {
     }
 }
 
+/// The players in the air under their Gensokyo Flight heart, whose followers fly after them.
+static HEART_FLYERS: LazyLock<Mutex<HashSet<u128>>> = LazyLock::new(Default::default);
+
+pub fn set_heart_flyers(all: HashSet<u128>) {
+    if let Ok(mut f) = HEART_FLYERS.lock() {
+        *f = all;
+    }
+}
+
+pub fn heart_flying(owner: u128) -> bool {
+    HEART_FLYERS.lock().is_ok_and(|f| f.contains(&owner))
+}
+
+/// The dolls that fly behind each owner, and the age of the level when each was last there.
+static FLOCKS: LazyLock<Mutex<HashMap<u128, std::collections::BTreeMap<u32, i64>>>> = LazyLock::new(Default::default);
+/// Ticks after which a doll no longer heard of leaves its place to the next.
+const FLOCK_FORGETS: i64 = 40;
+
+/// Doll `id` flies behind `owner` now: its place among them, from 0.
+pub fn flock_place(owner: u128, id: u32, now: i64) -> usize {
+    let Ok(mut f) = FLOCKS.lock() else { return 0 };
+    let flock = f.entry(owner).or_default();
+    flock.insert(id, now);
+    flock.retain(|_, t| (now - *t).abs() <= FLOCK_FORGETS);
+    flock.keys().position(|i| *i == id).unwrap_or(0)
+}
+
+/// Whether doll `id` flies behind its owner now.
+pub fn escorting(id: u32) -> bool {
+    ESCORTS.lock().is_ok_and(|e| e.contains(&id))
+}
+
+static ESCORTS: LazyLock<Mutex<HashSet<u32>>> = LazyLock::new(Default::default);
+
+pub fn set_escorting(id: u32, on: bool) {
+    if let Ok(mut e) = ESCORTS.lock() {
+        if on {
+            e.insert(id);
+        } else {
+            e.remove(&id);
+        }
+    }
+}
+
+/// How many fly side by side, how far apart, how far the first row is behind, and each next one.
+const ROW: usize = 5;
+const APART: f64 = 1.4;
+const BEHIND: f64 = 2.6;
+const ROWS_APART: f64 = 1.5;
+/// How far a doll may fall back before it is put in its place.
+pub const FLOCK_LOST: f64 = 16.0;
+
+/// Where the `place`th doll flies: in rows behind an owner who goes (or, hanging still, looks)
+/// that way, the middle first and the outer ones farther back.
+pub fn flock_spot(owner: &OwnerSeen, place: usize) -> [f64; 3] {
+    let [vx, _, vz] = owner.velocity;
+    let speed = vx.hypot(vz);
+    let (dx, dz) = if speed > 0.15 {
+        (vx / speed, vz / speed)
+    } else {
+        let (sin, cos) = f64::from(owner.yaw).to_radians().sin_cos();
+        (-sin, cos)
+    };
+    let (row, n) = (place / ROW, place % ROW);
+    let out = n.div_ceil(2) as f64;
+    let side = if n % 2 == 1 { -out } else { out } * APART;
+    let back = BEHIND + row as f64 * ROWS_APART + out * 0.5;
+    [owner.position[0] - dx * back - dz * side, owner.position[1] + 0.3, owner.position[2] - dz * back + dx * side]
+}
+
+/// How a doll at `at` moves this tick to keep to `spot`: along with its owner, and closing the gap.
+pub fn flock_step(at: [f64; 3], spot: [f64; 3], owner_velocity: [f64; 3]) -> [f64; 3] {
+    let gap = [0, 1, 2].map(|i| spot[i] - at[i]);
+    let v = [0, 1, 2].map(|i| owner_velocity[i] + gap[i] * 0.2);
+    let len = |v: [f64; 3]| v.iter().map(|c| c * c).sum::<f64>().sqrt();
+    let most = len(owner_velocity) + 0.7;
+    let l = len(v);
+    if l > most { v.map(|c| c * most / l) } else { v }
+}
+
 /// 0 the overworld, 1 the nether, 2 the end, 3 any other level (which a mob world can't tell apart).
 pub fn dimension_code(name: &str) -> u8 {
     match name {
@@ -2561,4 +2641,42 @@ pub fn ooedo_blew(id: u32) {
 
 pub fn take_ooedo_blasts() -> Vec<u32> {
     OOEDO_BLEW.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod flock_tests {
+    use super::*;
+
+    #[test]
+    fn followers_fly_in_rows_behind() {
+        let owner = OwnerSeen { position: [0.0, 100.0, 0.0], velocity: [1.0, 0.0, 0.0], ..OwnerSeen::default() };
+        let spots: Vec<[f64; 3]> = (0..12).map(|i| flock_spot(&owner, i)).collect();
+        for (i, a) in spots.iter().enumerate() {
+            assert!(a[0] <= -BEHIND && a[1] > 100.0, "behind one who goes east: {a:?}");
+            for b in &spots[..i] {
+                assert!((a[0] - b[0]).hypot(a[2] - b[2]) > 1.0, "none in another");
+            }
+        }
+        // Hanging still and looking south, behind is north.
+        let still = OwnerSeen { velocity: [0.0; 3], ..owner };
+        assert!(flock_spot(&still, 0)[2] < -2.0);
+        // It catches up with one who flies off, and then keeps its place.
+        let (mut o, mut at) = (owner, [-6.0, 92.0, 3.0]);
+        for _ in 0..80 {
+            o.position[0] += 1.0;
+            let v = flock_step(at, flock_spot(&o, 2), o.velocity);
+            at = [0, 1, 2].map(|i| at[i] + v[i]);
+        }
+        // Where they will be once the owner's own move is seen: a tick ahead.
+        o.position[0] += 1.0;
+        let spot = flock_spot(&o, 2);
+        assert!((0..3).all(|i| (at[i] - spot[i]).abs() < 0.2), "{at:?} {spot:?}");
+    }
+
+    #[test]
+    fn each_follower_has_its_own_place() {
+        assert_eq!((flock_place(0xF10C, 71, 5), flock_place(0xF10C, 70, 5), flock_place(0xF10C, 71, 6)), (0, 0, 1));
+        // One long unheard of is out.
+        assert_eq!(flock_place(0xF10C, 71, 100), 0);
+    }
 }

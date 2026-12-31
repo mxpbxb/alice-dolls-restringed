@@ -7126,6 +7126,13 @@ impl Hooks for Mod {
             last.extend(players.iter().map(|p| (p.uuid, p.position)));
             goals::set_owners(seen);
         }
+        // Who flies under their heart, off the ground: their followers fly after them.
+        let flyers = players
+            .iter()
+            .filter(|p| host.player(p.uuid).and_then(|pl| pl.entity().tags(host)).is_some_and(|t| t.iter().any(|t| t == goals::HEART_ON_TAG)))
+            .map(|p| p.uuid)
+            .collect();
+        goals::set_heart_flyers(flyers);
         // Each player's health, for Eirin; and the healing her stars, and her wearers' blows, bring.
         let health: Vec<(u128, (f32, f32))> = players
             .iter()

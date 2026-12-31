@@ -102,8 +102,50 @@ fn eat(m: &mut Mob, max: f32, love: bool) {
     }
 }
 
+/// Whether doll `m` is in `mode`. A follower that flies behind its owner is carried along as one on
+/// the head is: it does what it can from there, and nothing walks or teleports it off.
 fn in_mode(m: &Mob, mode: u8) -> bool {
-    state(m.id).is_some_and(|s| s.enabled && s.mode == mode)
+    state(m.id).is_some_and(|s| s.enabled && if s.mode == FOLLOW && escorting(m.id) { mode == RIDE } else { s.mode == mode })
+}
+
+/// Whether doll `m`, a follower, is to fly now: its owner is in the air under their heart.
+fn escorts(m: &Mob, owner: &OwnerSeen) -> bool {
+    m.alive()
+        && !owner.spectator
+        && state(m.id).is_some_and(|s| s.enabled && s.mode == FOLLOW && heart_flying(s.owner))
+        && !driven(m.id)
+        && !on_mission(m.id)
+        && !is_hostile(m.id)
+        && tend_foe(m.id).is_none()
+}
+
+/// In the air behind its owner, each tick before its goals: they shoot, heal and hit from there.
+fn fly_behind(m: &mut Mob, w: &MobWorld) {
+    let seen = owner_seen(m, w).filter(|o| escorts(m, o));
+    set_escorting(m.id, seen.is_some());
+    let Some(o) = seen else { return };
+    let owner = state(m.id).map_or(0, |s| s.owner);
+    let free = |at: [f64; 3]| {
+        let [x, y, z] = at.map(|c| c.floor() as i32);
+        !w.facts.get(w.world.block(x, y, z)).full_collision && !w.facts.get(w.world.block(x, y + 1, z)).full_collision
+    };
+    let spot = flock_spot(&o, flock_place(owner, m.id, w.game_time));
+    // Its place in a wall: it keeps close to them till there is room again.
+    let spot = if free(spot) { spot } else { o.position };
+    m.no_gravity = true;
+    m.fall_distance = 0.0;
+    m.attrs.speed = 0.0;
+    m.nav_stop();
+    let at = [m.position.x, m.position.y, m.position.z];
+    if (0..3).map(|i| (spot[i] - at[i]).powi(2)).sum::<f64>() > FLOCK_LOST * FLOCK_LOST {
+        m.position = horizon_core::geometry::Vec3::new(spot[0], spot[1], spot[2]);
+        m.previous = m.position;
+        m.velocity = horizon_core::geometry::Vec3::new(0.0, 0.0, 0.0);
+    } else {
+        let v = flock_step(at, spot, o.velocity);
+        m.velocity = horizon_core::geometry::Vec3::new(v[0], v[1], v[2]);
+    }
+    m.yaw = o.yaw;
 }
 
 fn world_dimension(w: &MobWorld) -> u8 {
@@ -420,6 +462,7 @@ fn tick_doll(m: &mut Mob, w: &MobWorld) {
     if state.mode == RIDE && state.enabled {
         sit_on_head(m, w);
     }
+    fly_behind(m, w);
     // On standby (its work AI on or off) it stays on the block where it was put on standby.
     if holds_still(state.mode)
         && !on_mission(m.id)
@@ -725,7 +768,9 @@ impl Goal for DollRide {
     }
     fn tick(&mut self, m: &mut Mob, cx: &mut Cx) {
         // Holds MOVE so nothing else walks it off; the hook before each tick does the sitting.
-        sit_on_head(m, cx.w);
+        if !escorting(m.id) {
+            sit_on_head(m, cx.w);
+        }
     }
     fn box_clone(&self) -> Box<dyn Goal> {
         Box::new(self.clone())
@@ -4069,7 +4114,7 @@ impl Goal for StripMine {
         goals::LOOK
     }
     fn can_use(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
-        if horai_tier(m) == 0 || !in_mode(m, RIDE) {
+        if horai_tier(m) == 0 || !in_mode(m, RIDE) || escorting(m.id) {
             self.seen = owner_dug(m.id).0.max(1);
             return false;
         }
@@ -4077,7 +4122,7 @@ impl Goal for StripMine {
         !self.queue.is_empty()
     }
     fn can_continue(&mut self, m: &mut Mob, _: &mut Cx) -> bool {
-        in_mode(m, RIDE) && (self.dig.at.is_some() || !self.queue.is_empty())
+        in_mode(m, RIDE) && !escorting(m.id) && (self.dig.at.is_some() || !self.queue.is_empty())
     }
     fn stop(&mut self, m: &mut Mob, cx: &mut Cx) {
         self.dig.cancel(m, cx);
