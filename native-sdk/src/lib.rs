@@ -3714,6 +3714,65 @@ fn nearest_anchor(dimension: &str, owner: u128, at: [f64; 3]) -> Option<[i32; 3]
         .min_by(|a, b| d2(*a).total_cmp(&d2(*b)))
 }
 
+/// On a fairy of Touhou Mobs or Arcadian Dream who is calm (Touhou Mobs' `friend`), and what she is
+/// told of the anchor within [`FAIRY_RANGE`] of her, as `<x>.<y>.<z>`: one told to stay patrols it.
+const CALM_FAIRY_TAG: &str = "thmobs.tame";
+const FAIRY_ANCHOR_TAG: &str = "alice_dolls.anchor.";
+const FAIRY_RANGE: f64 = 20.0;
+const TELL_FAIRIES: u64 = 40;
+
+fn is_fairy(kind: &str) -> bool {
+    matches!(kind.split_once(':'), Some(("thmobs" | "arcadiandream", name)) if name == "fairy" || name.ends_with("_fairy"))
+}
+
+/// The nearest of `anchors` to `at` within `range`.
+fn nearest_within(anchors: &[[i32; 3]], at: [f64; 3], range: f64) -> Option<[i32; 3]> {
+    let d2 = |p: [i32; 3]| (0..3).map(|i| (f64::from(p[i]) + 0.5 - at[i]).powi(2)).sum::<f64>();
+    anchors.iter().copied().filter(|p| d2(*p) <= range * range).min_by(|a, b| d2(*a).total_cmp(&d2(*b)))
+}
+
+/// Every two seconds: tells the calm fairies near an anchor that is on where it is, whosever it is.
+fn tell_fairies(host: &mut dyn ServerHost) {
+    let all = ANCHORS.lock().map(|a| a.clone()).unwrap_or_default();
+    let mut dimensions: Vec<&str> = all.iter().map(|(d, _, _)| d.as_str()).collect();
+    dimensions.sort_unstable();
+    dimensions.dedup();
+    for dimension in dimensions {
+        let Some(level) = host.level(dimension) else { continue };
+        let near: Vec<[i32; 3]> = all
+            .iter()
+            .filter(|(d, p, _)| d == dimension && level.is_loaded(host, *p))
+            .filter(|(_, p, _)| level.block(host, *p).is_some_and(|b| b.id(host).starts_with(ANCHOR)) && level.best_neighbor_signal(host, *p) == Some(0))
+            .map(|(_, p, _)| *p)
+            .collect();
+        if near.is_empty() {
+            continue;
+        }
+        for entity in level.all_entities(host).unwrap_or_default() {
+            if !entity.kind(host).is_some_and(|k| is_fairy(&k.id(host))) || !entity.tags(host).is_some_and(|t| t.iter().any(|t| t == CALM_FAIRY_TAG)) {
+                continue;
+            }
+            if let Some([x, y, z]) = entity.position(host).and_then(|at| nearest_within(&near, at, FAIRY_RANGE)) {
+                entity.add_tag(host, &format!("{FAIRY_ANCHOR_TAG}{x}.{y}.{z}"));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod fairy_tests {
+    use super::*;
+
+    #[test]
+    fn a_fairy_keeps_to_the_nearest_anchor_in_range() {
+        let anchors = [[0, 64, 0], [30, 64, 0]];
+        assert_eq!(nearest_within(&anchors, [18.0, 64.5, 0.5], FAIRY_RANGE), Some([30, 64, 0]));
+        assert_eq!(nearest_within(&anchors, [5.0, 64.5, 0.5], FAIRY_RANGE), Some([0, 64, 0]));
+        assert_eq!(nearest_within(&anchors, [0.5, 90.0, 0.5], FAIRY_RANGE), None);
+        assert!(is_fairy("arcadiandream:ice_fairy") && is_fairy("thmobs:fairy") && !is_fairy("thmobs:cirno"));
+    }
+}
+
 /// Within this of its anchor, a doll empties what it carries into a chest beside or on it.
 const DEPOSIT_RANGE_SQR: f64 = 16.0;
 
@@ -7102,6 +7161,10 @@ impl Hooks for Mod {
         summons::server_tick(host);
         remote::server_tick(host);
         possess::server_tick(host);
+        static FAIRY_TICKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        if FAIRY_TICKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % TELL_FAIRIES == 0 {
+            tell_fairies(host);
+        }
         let players = host.server_players();
         if let Ok(mut last) = LAST_AT.lock() {
             let seen: Vec<(u128, goals::OwnerSeen)> = players

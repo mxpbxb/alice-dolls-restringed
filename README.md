@@ -164,6 +164,9 @@ sending Joon to someone puts her down, sends her off, and has her follow you onc
 Yukari's gaps and Satori's search still need her out, or on your back. It is made of an ender chest, purple dye,
 redstone and a diamond.
 
+A fairy befriended with [Touhou Mobs](https://playhorizon.dev/mods/thmobs_native) patrols round a Doll Anchor within 20 blocks
+of her while she is told to stay.
+
 An **Anchor Chip** goes in Nitori. With it in, wherever she is put on patrol is her anchor, with no anchor block:
 she builds from there, comes back to it, takes blocks out of a chest right beside or above that spot, and charges
 on a Doll Charger there. Another mode, then patrol again, moves it. It is made of a Doll Anchor, light blue dye,
